@@ -66,6 +66,13 @@ def slim(o, off):
     if isinstance(r, dict) and isinstance(r.get("bashEditDiff"), dict):
         s["toolUseResult"] = {"bashEditDiff": {"files": r["bashEditDiff"].get("files") or []}}
     return s
+# tail: only the last N lines, found without parsing the rest; the chat draws no more than the end anyway.
+if mode == "tail":
+    offs, at = [], 0
+    for line in f:
+        if not line.endswith(b"\\n"): break
+        offs.append(at); at += len(line)
+    start = offs[-int(sys.argv[4])] if len(offs) > int(sys.argv[4]) else 0
 total = f.seek(0, 2)
 f.seek(start)
 at, out, size = start, [], 0
@@ -143,6 +150,8 @@ function fileLang(file) {
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 // As many lines as Claude's terminal shows: the rest is counted, not drawn.
 const WROTE = 9, DIFF = 20, SHOWN = 200;
+// Transcript lines read when a chat opens: several make one row, and the chat draws ~DRAWN rows at most.
+const TAIL = 3000;
 function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
@@ -151,8 +160,12 @@ function editHead({ file, hunks, content, shell }, cwd) {
 }
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
 const withLines = (row, full) => Object.assign(row, { full, lines: colorize(editLines(row, full), fileLang(row.file)) });
+// How many lines an edit draws folded, without working them out: rows weigh this much whether drawn yet or opened.
+const folded = (row) => Object.assign(row, { size: row.content != null ? Math.min(row.content.split("\n").length, WROTE + 1)
+  : Math.min(row.hunks.reduce((n, h) => n + 1 + h.lines.length, -1), DIFF + 1) });
 function editLines({ hunks, content }, full) {
-  const cut = (lines, max) => lines.length > (full ? SHOWN : max) ? [...lines.slice(0, full ? SHOWN : max), { kind: "…", more: true, text: `… +${lines.length - (full ? SHOWN : max)} lines` }] : lines;
+  const cut = (lines, max) => lines.length <= max ? lines : !full ? [...lines.slice(0, max), { kind: "…", more: true, text: `… +${lines.length - max} lines` }]
+    : [...lines.slice(0, SHOWN), { kind: "…", more: true, text: lines.length > SHOWN ? `… +${lines.length - SHOWN} lines, fewer` : "… fewer lines" }];
   if (content != null) return cut(content.split("\n").map((text, i) => ({ kind: " ", n: i + 1, text })), WROTE);
   return cut(hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
@@ -252,10 +265,10 @@ function addRecord(rows, o) {
   rows.idle = false;
   const e = o.toolUseResult;
   if (o.type === "user" && e?.structuredPatch && (e.structuredPatch.length || e.type === "create"))
-    rows.push(withLines({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null }));
+    rows.push(folded({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null }));
   // A shell command that changed files gets their diffs too, as Claude's terminal shows under it.
   if (o.type === "user") for (const f of e?.bashEditDiff?.files ?? []) if (f.hunks?.length)
-    rows.push(withLines({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" }));
+    rows.push(folded({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" }));
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
@@ -463,7 +476,7 @@ export default class Chat extends View {
     this.takeDraft(props()?.terminal, cx);
     if (!BOUND) {
       BOUND = true;
-      cx.bind_keys(["pageup", "pagedown", "end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
+      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
@@ -586,7 +599,7 @@ export default class Chat extends View {
 
   // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
   async read(s, cx) {
-    const r = await transcript(s.machine, ["rows", s.path, String(s.size)], { timeout: 60000 });
+    const r = await transcript(s.machine, s.size ? ["rows", s.path, String(s.size)] : ["tail", s.path, "0", String(TAIL)], { timeout: 60000 });
     if (this.session !== s || r.code !== 0) return;
     const [head, ...lines] = r.stdout.split("\n");
     const [at, total] = head.split(" ").map(Number);
@@ -840,8 +853,8 @@ export default class Chat extends View {
         .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`))))
       .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
         ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text).when(Boolean(l.more), (e) => e.id(`${id}-more`).cursor_pointer().hover((s) => s.text_color(CODE.fg))
-          // The rest of it here, or in the editor once it's past what a row can draw.
-          .on_click((_e, cx) => { if (row.full) this.openLink(`file://${encodeURI(absPath(row.file, this.session?.cwd ?? home()))}`); else { withLines(row, true); cx.notify(); } }))
+          // Opening it keeps the reader where they are rather than following the bottom.
+          .on_click((_e, cx) => { this.stick = false; withLines(row, !row.full); cx.notify(); }))
         : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind).line))
           .child(div().w(gutter).flex_none().pr(4).text_right().text_color(CODE.dim).child(String(l.n)))
           .child(div().w(16).flex_none().child(l.kind.trim()))
@@ -905,6 +918,8 @@ export default class Chat extends View {
     for (let i = first; i < this.rows.length; i++) {
       if (!head(i)) continue;
       const v = this.views.get(i);
+      // An edit's lines are worked out once it is drawn: most of a long session's never are.
+      if (this.rows[i].kind === "edit" && !this.rows[i].lines) withLines(this.rows[i]);
       if (!v) this.views.set(i, cx.new(Row, { chat: this, i }));
       else if (i >= changed) cx.notify(v);
     }
@@ -921,7 +936,8 @@ export default class Chat extends View {
 
   firstDrawn() {
     let k = this.rows.length, w = 0;
-    while (k > 0 && (w += 1 + (this.rows[k - 1].lines?.length ?? 0)) <= DRAWN) k--;
+    // An edit opened by a click weighs as it was folded: opening one never drops rows above it.
+    while (k > 0 && (w += 1 + (this.rows[k - 1].size ?? 0)) <= DRAWN) k--;
     return Math.min(k, Math.max(0, this.rows.length - 1));
   }
 
@@ -935,7 +951,7 @@ export default class Chat extends View {
     return v_flex().id("chat").key_context("ChatView").size_full()
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
-      .on_action("chat_end", (_e, cx) => this.page(Infinity, cx))
+      .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
       .on_action("chat_escape", () => this.key("escape")).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
       // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
       .on_action("chat_shift-enter", () => this.input.replace("\n")).on_action("chat_alt-enter", () => this.input.replace("\n"))
