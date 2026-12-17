@@ -42,7 +42,9 @@ def slim(o, off):
     t = o.get("type")
     if t == "attachment":
         a = o.get("attachment")
-        return o if isinstance(a, dict) and a.get("type") == "queued_command" else None
+        # Only a typed prompt shows; one with a pasted image carries it whole, megabytes the chat never draws.
+        ok = isinstance(a, dict) and a.get("type") == "queued_command" and isinstance(a.get("prompt"), str)
+        return {"type": t, "attachment": {k: a.get(k) for k in ("type", "prompt", "origin")}} if ok else None
     if t == "system" and o.get("subtype") == "turn_duration": return {"type": t, "subtype": "turn_duration"}
     if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
     c = (o.get("message") or {}).get("content")
