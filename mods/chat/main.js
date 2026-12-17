@@ -766,7 +766,7 @@ export default class Chat extends View {
     const [head, sum] = editHead(row, this.session?.cwd), lines = row.lines;
     const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
     return v_flex().text_size(13)
-      .child(div().child(head)).child(div().text_color(t.dim).child(sum))
+      .child(h_flex().gap(8).child(head).child(div().text_color(t.dim).child(sum)))
       .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
         ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text)
         : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind).line))
