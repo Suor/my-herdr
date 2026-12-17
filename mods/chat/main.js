@@ -445,11 +445,11 @@ function askBox(terminal) {
 // Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
 const POS = "positions", KEEP = 50;
 function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
-function savePos(path, { y, h, c }) {
+function savePos(path, { y, h, c, first }) {
   let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
   const was = all[path];
-  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1) return;
-  all[path] = { y, h, c, at: Date.now() };
+  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.first === first) return;
+  all[path] = { y, h, c, first, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
   localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
 }
@@ -513,7 +513,8 @@ export default class Chat extends View {
       if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
       if (!this.restore && this.rows.length && this.shown()) {
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height };
-        if (this.session?.path) savePos(this.session.path, { ...this.view, first: this.first });
+        // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
+        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first });
       }
       // Scrolled down to the very end, by wheel or drag: new rows follow again.
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
