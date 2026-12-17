@@ -56,7 +56,10 @@ def slim(o, off):
             elif k == "thinking": keep.append({"type": k, "thinking": b.get("thinking")})
             else: keep.append(b)
         c = keep
-    return {"type": t, "message": {"content": c}}
+    r, s = o.get("toolUseResult"), {"type": t, "message": {"content": c}}
+    if isinstance(r, dict) and "structuredPatch" in r:
+        s["toolUseResult"] = {"filePath": r.get("filePath"), "structuredPatch": r["structuredPatch"], "type": r.get("type"), "content": r.get("content") if r.get("type") == "create" else None}
+    return s
 total = f.seek(0, 2)
 f.seek(start)
 at, out, size = start, [], 0
@@ -117,9 +120,25 @@ const LANGS = { py: "python", rs: "rust", js: "js", mjs: "js", json: "json", sh:
 function outputLang(cmd) {
   if (/^git\s+(diff|show)\b/.test(cmd ?? "")) return "diff";
   const file = cmd?.match(/^cat\s+(\S+)$/)?.[1];
-  if (!file) return "";
+  return file ? fileLang(file) : "";
+}
+function fileLang(file) {
   const name = baseName(file);
   return /^(GNU)?makefile$/i.test(name) ? "makefile" : LANGS[name.slice(name.lastIndexOf(".") + 1)] ?? "";
+}
+
+// A file edit reads as its diff, a new file as its first lines, as in Claude's terminal.
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const WROTE = 20;
+function editLine({ file, hunks, content }) {
+  if (content != null) return `${baseName(file)}: wrote ${plural(content.split("\n").length, "line")}`;
+  const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
+  return `${baseName(file)}: added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`;
+}
+function editBlock({ file, hunks, content }) {
+  if (content == null) return fence(hunks.map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join("\n")}`).join("\n"), "diff");
+  const lines = content.split("\n");
+  return fence(lines.slice(0, WROTE).join("\n"), fileLang(file)) + (lines.length > WROTE ? `\n\n… +${lines.length - WROTE} lines` : "");
 }
 
 // `!cmd` typed at Claude's prompt: the command reads as the person's message, its output as a block on Claude's side.
@@ -157,6 +176,9 @@ function addRecord(rows, o) {
   const m = o.message;
   if (!m) return;
   rows.idle = false;
+  const e = o.toolUseResult;
+  if (o.type === "user" && e?.structuredPatch && (e.structuredPatch.length || e.type === "create"))
+    rows.push({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null });
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
@@ -708,6 +730,8 @@ export default class Chat extends View {
         return div().opacity(0.6).italic().child(this.markdown(id, row.text));
       case "shell":
         return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
+      case "edit":
+        return v_flex().gap(4).text_size(13).child(div().text_color(t.dim).child(editLine(row))).child(this.markdown(id, editBlock(row)));
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
       case "image":
