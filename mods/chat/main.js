@@ -2,6 +2,7 @@
 // read from its jsonl transcript, typed into its terminal.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import * as herdr from "herdr";
 import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
 import { writeFile, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
@@ -139,7 +140,7 @@ function fileLang(file) {
 // A file edit reads as in Claude's terminal: numbered lines, removed and added ones on red and green.
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 // As many lines as Claude's terminal shows: the rest is counted, not drawn.
-const WROTE = 9, DIFF = 20;
+const WROTE = 9, DIFF = 20, SHOWN = 200;
 function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
@@ -147,9 +148,9 @@ function editHead({ file, hunks, content, shell }, cwd) {
   return [shell ? `${shell} ${path}` : `Update(${path})`, null, n("+"), n("-")];
 }
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
-const withLines = (row) => Object.assign(row, { lines: editLines(row) });
-function editLines({ hunks, content }) {
-  const cut = (lines, max) => lines.length > max ? [...lines.slice(0, max), { kind: "…", text: `… +${lines.length - max} lines` }] : lines;
+const withLines = (row, full) => Object.assign(row, { full, lines: colorize(editLines(row, full), fileLang(row.file)) });
+function editLines({ hunks, content }, full) {
+  const cut = (lines, max) => lines.length > (full ? SHOWN : max) ? [...lines.slice(0, full ? SHOWN : max), { kind: "…", more: true, text: `… +${lines.length - (full ? SHOWN : max)} lines` }] : lines;
   if (content != null) return cut(content.split("\n").map((text, i) => ({ kind: " ", n: i + 1, text })), WROTE);
   return cut(hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
@@ -163,6 +164,33 @@ function editLines({ hunks, content }) {
     }
     return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
   }), DIFF);
+}
+// Each side of a diff takes its file's colors, context lines the new side's; a line splits where its color or a changed word does.
+function colorize(lines, lang) {
+  if (!lang || !herdr.highlight) return lines;
+  for (const side of ["-", "+"]) {
+    const own = lines.filter((l) => l.n != null && l.kind !== (side === "-" ? "+" : "-"));
+    const spans = herdr.highlight(own.map((l) => l.text).join("\n"), lang);
+    let at = 0, k = 0;
+    for (const l of own) {
+      const end = at + l.text.length;
+      if (l.kind === side || (side === "+" && l.kind === " ")) {
+        const color = new Array(l.text.length).fill(null), mark = new Array(l.text.length).fill(false);
+        while (k < spans.length && spans[k][1] <= at) k++;
+        for (let j = k; j < spans.length && spans[j][0] < end; j++) for (let i = Math.max(spans[j][0], at); i < Math.min(spans[j][1], end); i++) color[i - at] = spans[j][2];
+        let i = 0;
+        for (const [w, on] of l.parts ?? []) { mark.fill(on, i, i + w.length); i += w.length; }
+        l.segs = [];
+        for (let i = 0; i < l.text.length; i++) {
+          const last = l.segs[l.segs.length - 1];
+          if (last && last[1] === color[i] && last[2] === mark[i]) last[0] += l.text[i];
+          else l.segs.push([l.text[i], color[i], mark[i]]);
+        }
+      }
+      at = end + 1;
+    }
+  }
+  return lines;
 }
 // Code reads as in Claude's terminal, dark in either theme: its red and green lines, changed words a step brighter.
 const CODE = { bg: "#17191d", fg: "#f8f8f2", dim: "#7d828c" };
@@ -785,18 +813,22 @@ export default class Chat extends View {
     return h_flex().justify_end().child(div().min_w(0).max_w(640).px(20).py(12).rounded(22).bg(t.accent + "1f").child(this.markdown(id, text)));
   }
 
-  edit(row, t) {
+  edit(id, row, t) {
     const [head, sum, add, del] = editHead(row, this.session?.cwd), lines = row.lines;
     const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
     return v_flex().text_size(13)
       .child(h_flex().gap(8).child(head).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
         .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`))))
       .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
-        ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text)
+        ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text).when(Boolean(l.more), (e) => e.id(`${id}-more`).cursor_pointer().hover((s) => s.text_color(CODE.fg))
+          // The rest of it here, or in the editor once it's past what a row can draw.
+          .on_click((_e, cx) => { if (row.full) this.openLink(`file://${encodeURI(absPath(row.file, this.session?.cwd ?? home()))}`); else { withLines(row, true); cx.notify(); } }))
         : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind).line))
           .child(div().w(gutter).flex_none().pr(4).text_right().text_color(CODE.dim).child(String(l.n)))
           .child(div().w(16).flex_none().child(l.kind.trim()))
-          .child(div().flex_1().min_w(0).child(l.parts
+          .child(div().flex_1().min_w(0).child(l.segs
+            ? h_flex().flex_wrap().children(l.segs.map(([w, color, on]) => div().when(Boolean(color), (e) => e.text_color(color)).when(on, (e) => e.bg(diffColor(l.kind).word)).child(w)))
+            : l.parts
             ? h_flex().flex_wrap().children(l.parts.map(([w, on]) => div().when(on, (e) => e.bg(diffColor(l.kind).word)).child(w)))
             : l.text)))));
   }
@@ -811,7 +843,7 @@ export default class Chat extends View {
       case "shell":
         return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
       case "edit":
-        return this.edit(row, t);
+        return this.edit(id, row, t);
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
       case "image":
