@@ -7,7 +7,8 @@ import { writeFile, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 
-const SHOWN = 300; // rows drawn: older ones aren't worth the layout cost
+// Rows drawn, newest back: a row weighs 1 and each diff line 1 more, as each costs a frame's script about a row's time.
+const DRAWN = 350;
 const CACHE = `${appHome()}/cache/chat`;
 const MOD = `${appHome()}/mods/chat`;
 
@@ -157,12 +158,9 @@ function editLines({ hunks, content }) {
     return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
   }), DIFF);
 }
-// Lines as Claude's terminal colors them, changed words a step brighter; the theme's own background tells dark from light.
-function diffColor(kind, t) {
-  const n = parseInt(String(t.background).slice(1, 7), 16), dark = ((n >> 16) * 299 + (n >> 8 & 255) * 587 + (n & 255) * 114) / 1000 < 128;
-  if (dark) return kind === "+" ? { line: "#022800", word: "#0f5a0a" } : { line: "#3d0100", word: "#7a1410" };
-  return kind === "+" ? { line: "#dcf5e6", word: "#a4ffc8" } : { line: "#f7e7e9", word: "#ffc4cc" };
-}
+// Code reads as in Claude's terminal, dark in either theme: its red and green lines, changed words a step brighter.
+const CODE = { bg: "#17191d", fg: "#f8f8f2", dim: "#7d828c" };
+const diffColor = (kind) => kind === "+" ? { line: "#022800", word: "#0f5a0a" } : { line: "#3d0100", word: "#7a1410" };
 const TOKEN = /\s+|\w+|[^\w\s]/gu;
 // Each side as [token, changed] by the longest common run of tokens; null for lines too unlike to mark word by word.
 function wordDiff(a, b) {
@@ -769,18 +767,18 @@ export default class Chat extends View {
     const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
     return v_flex().text_size(13)
       .child(div().child(head)).child(div().text_color(t.dim).child(sum))
-      .child(v_flex().mt(4).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
-        ? div().pl(gutter + 16).text_color(t.dim).child(l.text)
-        : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind, t).line))
-          .child(div().w(gutter).flex_none().pr(4).text_right().text_color(t.dim).child(String(l.n)))
+      .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
+        ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text)
+        : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind).line))
+          .child(div().w(gutter).flex_none().pr(4).text_right().text_color(CODE.dim).child(String(l.n)))
           .child(div().w(16).flex_none().child(l.kind.trim()))
           .child(div().flex_1().min_w(0).child(l.parts
-            ? h_flex().flex_wrap().children(l.parts.map(([w, on]) => div().when(on, (e) => e.bg(diffColor(l.kind, t).word)).child(w)))
+            ? h_flex().flex_wrap().children(l.parts.map(([w, on]) => div().when(on, (e) => e.bg(diffColor(l.kind).word)).child(w)))
             : l.text)))));
   }
 
   renderRow(row, i, t, images) {
-    const id = `r${this.rows.length > SHOWN ? i + this.rows.length - SHOWN : i}`;
+    const id = `r${i + this.first}`;
     switch (row.kind) {
       case "user":
         return this.bubble(id, row.text, t);
@@ -822,7 +820,7 @@ export default class Chat extends View {
   // Every image the chat shows, in order: the viewer steps through them all.
   allImages() {
     const out = [];
-    for (const row of this.rows.slice(-SHOWN)) {
+    for (const row of this.rows.slice(this.firstDrawn())) {
       const groups = row.kind === "image" ? [[{ row }]]
         : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
       for (const g of groups) for (const p of g) { const a = p.file ? this.imageFile(p.file) : this.imageData(p.row); if (a) out.push(a); }
@@ -836,9 +834,16 @@ export default class Chat extends View {
     openOverlay({ mod: "chat-image", kind: "dialog", width: 1, height: 1, frame: "none", props: { list, i: Math.max(0, i) } });
   }
 
+  firstDrawn() {
+    let k = this.rows.length, w = 0;
+    while (k > 0 && (w += 1 + (this.rows[k - 1].lines?.length ?? 0)) <= DRAWN) k--;
+    return Math.min(k, Math.max(0, this.rows.length - 1));
+  }
+
   render() {
     const t = theme();
-    const rows = this.rows.slice(-SHOWN);
+    this.first = this.firstDrawn();
+    const rows = this.rows.slice(this.first);
     const empty = !this.session ? "No terminal here"
       : this.error ?? (!rows.length ? "…" : null);
     const anchor = this.restore ?? this.target;
@@ -863,7 +868,7 @@ export default class Chat extends View {
           .on_mouse_up("left", () => this.refocus())
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
-          .children(this.items(rows).map(({ row, i, images }) => div().w_full().max_w(900).px(24).py(6).child(this.renderRow(row, i, t, images))))
+          .children(this.items(rows).map(({ row, i, images }) => div().w_full().when(row.kind !== "edit", (e) => e.max_w(900)).px(24).py(6).child(this.renderRow(row, i, t, images))))
           .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t))))
           .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
             .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
