@@ -144,8 +144,37 @@ function editLines({ hunks, content }) {
   return hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
     const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
+    // Removed lines and the added ones right after them pair up in order, to mark the words that changed.
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].kind !== "-" || lines[i - 1]?.kind === "-") continue;
+      let d = i; while (lines[d]?.kind === "-") d++;
+      let a = d; while (lines[a]?.kind === "+") a++;
+      for (let j = 0; j < Math.min(d - i, a - d); j++) [lines[i + j].parts, lines[d + j].parts] = wordDiff(lines[i + j].text, lines[d + j].text) ?? [];
+    }
     return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
   });
+}
+// Pale lines and a bright mark on changed words; a dark theme tints its own red and green instead.
+function diffColor(kind, t) {
+  if (t.appearance === "dark") return { line: (kind === "+" ? t.ansi2 : t.ansi1) + "4d", word: (kind === "+" ? t.ansi2 : t.ansi1) + "99" };
+  return kind === "+" ? { line: "#dcf5e6", word: "#a4ffc8" } : { line: "#f7e7e9", word: "#ffc4cc" };
+}
+const TOKEN = /\s+|\w+|[^\w\s]/gu;
+// Each side as [token, changed] by the longest common run of tokens; null for lines too unlike to mark word by word.
+function wordDiff(a, b) {
+  const x = a.match(TOKEN) ?? [], y = b.match(TOKEN) ?? [];
+  if (x.length * y.length > 250000) return null;
+  const L = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1));
+  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const pa = [], pb = [];
+  let i = 0, j = 0, shared = 0;
+  while (i < x.length || j < y.length) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { shared += /\S/.test(x[i]); pa.push([x[i++], false]); pb.push([y[j++], false]); }
+    else if (j < y.length && (i === x.length || L[i][j + 1] >= L[i + 1][j])) pb.push([y[j++], true]);
+    else pa.push([x[i++], true]);
+  }
+  const words = (t) => t.filter((w) => /\S/.test(w)).length;
+  return shared >= 0.4 * Math.max(words(x), words(y)) ? [pa, pb] : null;
 }
 
 // `!cmd` typed at Claude's prompt: the command reads as the person's message, its output as a block on Claude's side.
@@ -735,10 +764,12 @@ export default class Chat extends View {
       .child(div().child(head)).child(div().text_color(t.dim).child(sum))
       .child(v_flex().mt(4).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
         ? div().pl(gutter + 16).text_color(t.dim).child(l.text)
-        : h_flex().items_start().when(l.kind === "+", (e) => e.bg(t.ansi2 + "30")).when(l.kind === "-", (e) => e.bg(t.ansi1 + "30"))
+        : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind, t).line))
           .child(div().w(gutter).flex_none().pr(4).text_right().text_color(t.dim).child(String(l.n)))
-          .child(div().w(16).flex_none().text_color(l.kind === "+" ? t.ansi2 : t.ansi1).child(l.kind.trim()))
-          .child(div().flex_1().min_w(0).child(l.text)))));
+          .child(div().w(16).flex_none().child(l.kind.trim()))
+          .child(div().flex_1().min_w(0).child(l.parts
+            ? h_flex().flex_wrap().children(l.parts.map(([w, on]) => div().when(on, (e) => e.bg(diffColor(l.kind, t).word)).child(w)))
+            : l.text)))));
   }
 
   renderRow(row, i, t, images) {
