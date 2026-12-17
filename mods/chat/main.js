@@ -138,7 +138,7 @@ function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
   const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
-  return [shell ? `${shell} ${path}` : `Update(${path})`, `Added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`];
+  return [shell ? `${shell} ${path}` : `Update(${path})`, null, n("+"), n("-")];
 }
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
 const withLines = (row) => Object.assign(row, { lines: editLines(row) });
@@ -763,10 +763,11 @@ export default class Chat extends View {
   }
 
   edit(row, t) {
-    const [head, sum] = editHead(row, this.session?.cwd), lines = row.lines;
+    const [head, sum, add, del] = editHead(row, this.session?.cwd), lines = row.lines;
     const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
     return v_flex().text_size(13)
-      .child(h_flex().gap(8).child(head).child(div().text_color(t.dim).child(sum)))
+      .child(h_flex().gap(8).child(head).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
+        .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`))))
       .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
         ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text)
         : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind).line))
