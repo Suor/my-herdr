@@ -436,8 +436,8 @@ export default class Chat extends View {
       if (p?.app === "claude-code") this.away = 0;
       else if (viewed && this.away != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
-      // Reading the screen takes milliseconds a copy: only the shown one looks.
-      const ask = terminal && viewed && this.shown() ? askBox(terminal) : null;
+      // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
+      const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal) : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
         // A new dialog takes the keyboard from an empty input; its end gives it back.
         if (ask && !this.ask && focused()?.pane === pane && !this.input.value()) this.askFocus.focus();
