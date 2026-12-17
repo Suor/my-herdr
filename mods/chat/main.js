@@ -131,15 +131,20 @@ function fileLang(file) {
 
 // A file edit reads as in Claude's terminal: numbered lines, removed and added ones on red and green.
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const WROTE = 20;
+// As many lines as Claude's terminal shows: the rest is counted, not drawn.
+const WROTE = 9, DIFF = 20;
 function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
   const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
   return [shell ? `${shell} ${path}` : `Update(${path})`, `Added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`];
 }
-function editLines({ hunks }) {
-  return hunks.flatMap((h, k) => {
+// Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
+const withLines = (row) => Object.assign(row, { lines: editLines(row) });
+function editLines({ hunks, content }) {
+  const cut = (lines, max) => lines.length > max ? [...lines.slice(0, max), { kind: "…", text: `… +${lines.length - max} lines` }] : lines;
+  if (content != null) return cut(content.split("\n").map((text, i) => ({ kind: " ", n: i + 1, text })), WROTE);
+  return cut(hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
     const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
     // Removed lines and the added ones right after them pair up in order, to mark the words that changed.
@@ -150,7 +155,7 @@ function editLines({ hunks }) {
       for (let j = 0; j < Math.min(d - i, a - d); j++) [lines[i + j].parts, lines[d + j].parts] = wordDiff(lines[i + j].text, lines[d + j].text) ?? [];
     }
     return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
-  });
+  }), DIFF);
 }
 // Lines as Claude's terminal colors them, changed words a step brighter; the theme's own background tells dark from light.
 function diffColor(kind, t) {
@@ -162,7 +167,7 @@ const TOKEN = /\s+|\w+|[^\w\s]/gu;
 // Each side as [token, changed] by the longest common run of tokens; null for lines too unlike to mark word by word.
 function wordDiff(a, b) {
   const x = a.match(TOKEN) ?? [], y = b.match(TOKEN) ?? [];
-  if (x.length * y.length > 250000) return null;
+  if (x.length * y.length > 4000) return null;
   const L = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1));
   for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
   const pa = [], pb = [];
@@ -213,10 +218,10 @@ function addRecord(rows, o) {
   rows.idle = false;
   const e = o.toolUseResult;
   if (o.type === "user" && e?.structuredPatch && (e.structuredPatch.length || e.type === "create"))
-    rows.push({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null });
+    rows.push(withLines({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null }));
   // A shell command that changed files gets their diffs too, as Claude's terminal shows under it.
   if (o.type === "user") for (const f of e?.bashEditDiff?.files ?? []) if (f.hunks?.length)
-    rows.push({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" });
+    rows.push(withLines({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" }));
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
@@ -759,15 +764,8 @@ export default class Chat extends View {
     return h_flex().justify_end().child(div().min_w(0).max_w(640).px(20).py(12).rounded(22).bg(t.accent + "1f").child(this.markdown(id, text)));
   }
 
-  edit(id, row, t) {
-    const [head, sum] = editHead(row, this.session?.cwd);
-    // A new file is code to read: a highlighted block, which a row of plain divs can't color.
-    if (row.content != null) {
-      const lines = row.content.split("\n"), more = lines.length > WROTE ? `\n\n… +${lines.length - WROTE} lines` : "";
-      return v_flex().text_size(13).child(div().child(head)).child(div().text_color(t.dim).child(sum))
-        .child(div().mt(4).child(this.markdown(id, fence(lines.slice(0, WROTE).join("\n"), fileLang(row.file)) + more)));
-    }
-    const lines = editLines(row);
+  edit(row, t) {
+    const [head, sum] = editHead(row, this.session?.cwd), lines = row.lines;
     const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
     return v_flex().text_size(13)
       .child(div().child(head)).child(div().text_color(t.dim).child(sum))
@@ -791,7 +789,7 @@ export default class Chat extends View {
       case "shell":
         return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
       case "edit":
-        return this.edit(id, row, t);
+        return this.edit(row, t);
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
       case "image":
