@@ -269,6 +269,14 @@ function absPath(p, cwd) {
   return `${cwd}/${p}`;
 }
 
+// Claude also names files relative to a folder above its own, the parent of a directory it was added.
+async function locate(machine, abs, cwd) {
+  const rel = abs.startsWith(cwd + "/") ? abs.slice(cwd.length + 1) : null, paths = [abs];
+  if (rel) for (let d = cwd; d.length > home().length && d.includes("/");) { d = d.slice(0, d.lastIndexOf("/")); paths.push(`${d}/${rel}`); }
+  const r = await sh(machine, 'for p; do [ -e "$p" ] && { printf %s "$p"; exit; }; done', paths).catch(() => null);
+  return r?.stdout || abs;
+}
+
 // `path:line` code spans become links; links with a non-web target point at files.
 function linkFiles(md, cwd) {
   const parts = md.split(/(```[\s\S]*?```)/);
@@ -324,6 +332,8 @@ function promptBox(terminal) {
   if (rules.length < 2) return null;
   const [a, b] = rules.slice(-2);
   if (!texts[a + 1]?.startsWith("❯")) return null;
+  // Without faint marks a hint can't be told from a draft: the draft then stays in Claude's prompt.
+  if (rows[a + 1].cells[0]?.faint === undefined) return null;
   const width = rows[a].cells.length - 4;
   // Claude's hints are faint: they aren't the draft.
   const typed = (i) => rows[i].cells.map((c) => c.faint ? " " : c.text || " ").join("").trimEnd().slice(2);
@@ -459,7 +469,9 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "stick", "view"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached"]) this[k] = old[k];
+    const typed = old.input.content();
+    if (typed.text) this.input.set_value(typed);
     // The old scroll area went with its copy: scrolling to a placeholder spanning the old view puts it back.
     if (this.view?.y > 0 && this.view.h > 0) this.hold(this.view, cx);
     old.session = null; old.stick = false;
@@ -494,16 +506,17 @@ export default class Chat extends View {
 
   attach(terminal, cx) {
     this.watch?.cancel();
-    this.session = terminal ? { terminal, path: null } : null;
+    this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
     this.rows = []; this.pending = []; this.error = null; this.stick = true;
     cx.notify();
     if (!terminal) return;
     LAST.set(terminal, this);
     const mine = this.session;
     cx.spawn(async (cx) => {
-      const s = await sessionOf(terminal).catch((e) => { this.error = String(e); return null; });
+      // A new session has no transcript until its first message: the chat waits for it as it is, empty.
+      let s;
+      while (this.session === mine && !(s = await sessionOf(terminal).catch(() => null))) await cx.sleep(1000);
       if (this.session !== mine) return;
-      if (!s) { this.error ??= "Claude's session file not found yet"; cx.notify(); cx.timer.after(2000, (cx) => { if (this.session === mine) this.attach(terminal, cx); }); return; }
       Object.assign(mine, s, { size: 0 });
       this.follow(mine, cx);
     });
@@ -672,9 +685,10 @@ export default class Chat extends View {
       .children(ask.tail.map((line) => div().text_size(13).text_color(t.dim).child(line)));
   }
 
-  openLink(url) {
+  async openLink(url) {
     if (!url.startsWith("file://")) return exec("xdg-open", [url]);
-    exec(`${home()}/projects/bin/smart-subl`, [decodeURI(url.slice(7))]);
+    const [, path, line] = decodeURI(url.slice(7)).match(/^(.*?)((?::\d+){0,2})$/), s = this.session;
+    exec(`${home()}/projects/bin/smart-subl`, [await locate(s?.machine, path, s?.cwd ?? home()) + line]);
   }
 
   // An image row's or a diagram's file in the app folder with its size, made once (async); null until ready.
@@ -711,11 +725,11 @@ export default class Chat extends View {
     const abs = absPath(path, this.session?.cwd ?? home());
     const name = `file-${hash(abs)}${abs.slice(abs.lastIndexOf("."))}`;
     return this.asset(name, async () => {
-      const r = await exec("cp", [abs, `${CACHE}/${name}`]);
+      const r = await exec("cp", [await locate(null, abs, this.session?.cwd ?? home()), `${CACHE}/${name}`]);
       if (r.code !== 0) {
         // A session on another machine names files there.
         const m = this.session?.machine;
-        const got = m && await exec("hc", ["exec", "--on", m, "base64", "-w0", abs]);
+        const got = m && await exec("hc", ["exec", "--on", m, "base64", "-w0", await locate(m, abs, this.session.cwd)]);
         if (!got || got.code !== 0) throw new Error(r.stderr);
         await writeFile(`${CACHE}/${name}`, Buffer.from(got.stdout, "base64"));
       }

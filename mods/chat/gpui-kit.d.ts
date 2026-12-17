@@ -22639,7 +22639,7 @@ declare module "herdr" {
    *  cells are omitted. Reads do not subscribe to output. */
   export function terminalRows(terminal: string, from: number, count: number): {
     total: number;
-    rows: { cells: { text: string; wide: boolean }[]; wrapped: boolean }[];
+    rows: { cells: { text: string; wide: boolean; faint: boolean }[]; wrapped: boolean }[];
   } | null;
 
   /** Zero-based cells. Rows count from the oldest retained history through the active screen.
