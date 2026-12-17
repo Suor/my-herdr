@@ -2,7 +2,7 @@
 // read from its jsonl transcript, typed into its terminal.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { props, hc, exec, run, theme, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
+import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
 import { writeFile, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
@@ -127,18 +127,25 @@ function fileLang(file) {
   return /^(GNU)?makefile$/i.test(name) ? "makefile" : LANGS[name.slice(name.lastIndexOf(".") + 1)] ?? "";
 }
 
-// A file edit reads as its diff, a new file as its first lines, as in Claude's terminal.
+// A file edit reads as in Claude's terminal: numbered lines, removed and added ones on red and green.
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const WROTE = 20;
-function editLine({ file, hunks, content }) {
-  if (content != null) return `${baseName(file)}: wrote ${plural(content.split("\n").length, "line")}`;
+function editHead({ file, hunks, content }, cwd) {
+  const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
+  if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
   const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
-  return `${baseName(file)}: added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`;
+  return [`Update(${path})`, `Added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`];
 }
-function editBlock({ file, hunks, content }) {
-  if (content == null) return fence(hunks.map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join("\n")}`).join("\n"), "diff");
-  const lines = content.split("\n");
-  return fence(lines.slice(0, WROTE).join("\n"), fileLang(file)) + (lines.length > WROTE ? `\n\n… +${lines.length - WROTE} lines` : "");
+function editLines({ hunks, content }) {
+  if (content != null) {
+    const lines = content.split("\n");
+    return lines.slice(0, WROTE).map((text, i) => ({ kind: " ", n: i + 1, text })).concat(lines.length > WROTE ? [{ kind: "…", text: `… +${lines.length - WROTE} lines` }] : []);
+  }
+  return hunks.flatMap((h, k) => {
+    let o = h.oldStart, n = h.newStart;
+    const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
+    return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
+  });
 }
 
 // `!cmd` typed at Claude's prompt: the command reads as the person's message, its output as a block on Claude's side.
@@ -721,6 +728,19 @@ export default class Chat extends View {
     return h_flex().justify_end().child(div().min_w(0).max_w(640).px(20).py(12).rounded(22).bg(t.accent + "1f").child(this.markdown(id, text)));
   }
 
+  edit(row, t) {
+    const [head, sum] = editHead(row, this.session?.cwd), lines = editLines(row);
+    const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
+    return v_flex().text_size(13)
+      .child(div().child(head)).child(div().text_color(t.dim).child(sum))
+      .child(v_flex().mt(4).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
+        ? div().pl(gutter + 16).text_color(t.dim).child(l.text)
+        : h_flex().items_start().when(l.kind === "+", (e) => e.bg(t.ansi2 + "30")).when(l.kind === "-", (e) => e.bg(t.ansi1 + "30"))
+          .child(div().w(gutter).flex_none().pr(4).text_right().text_color(t.dim).child(String(l.n)))
+          .child(div().w(16).flex_none().text_color(l.kind === "+" ? t.ansi2 : t.ansi1).child(l.kind.trim()))
+          .child(div().flex_1().min_w(0).child(l.text)))));
+  }
+
   renderRow(row, i, t, images) {
     const id = `r${this.rows.length > SHOWN ? i + this.rows.length - SHOWN : i}`;
     switch (row.kind) {
@@ -731,7 +751,7 @@ export default class Chat extends View {
       case "shell":
         return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
       case "edit":
-        return v_flex().gap(4).text_size(13).child(div().text_color(t.dim).child(editLine(row))).child(this.markdown(id, editBlock(row)));
+        return this.edit(row, t);
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
       case "image":
