@@ -136,8 +136,10 @@ function userText(s) {
   const cmd = s.match(/<command-name>([^<]*)<\/command-name>(?:[\s\S]*?<command-args>([^<]*)<\/command-args>)?/);
   if (cmd) return `${cmd[1]} ${cmd[2] ?? ""}`.trim();
   s = s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
-  // Claude Code wraps pasted text in tags; a block keeps its lines, which markdown would run together.
-  s = s.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g, (_, p) => fence(p));
+  // Claude Code wraps pasted text in tags.
+  s = s.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g, "$1");
+  // Lines break where the person broke them, which markdown would run together; a quote ends on its own line.
+  s = s.split(/(^```[\s\S]*?^```)/m).map((p, k) => k % 2 ? p : p.replace(/^(>.*)\n(?!>|\n)/gm, "$1\n\n").replace(/([^\n])\n(?=[^\n])/g, "$1  \n")).join("");
   return SKIP_USER.test(s) ? "" : s;
 }
 
