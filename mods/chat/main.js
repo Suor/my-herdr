@@ -484,7 +484,7 @@ export default class Chat extends View {
 
   atBottom() {
     const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
-    return !this.rows.length || o.y + v.height >= c.height - 40;
+    return !this.rows.length || o.y + v.height >= c.height - 1;
   }
 
   send(cx) {
