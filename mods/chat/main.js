@@ -103,8 +103,10 @@ async function sessionOf(terminal) {
   const r = await sh(machine, `
     cfg=$(tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
     cfg=\${cfg:-$HOME/.claude}
-    id=$(sed -n 's/.*"sessionId":"\\([^"]*\\)".*/\\1/p' "$cfg/sessions/$1.json") || exit 1
-    cwd=$(sed -n 's/.*"cwd":"\\([^"]*\\)".*/\\1/p' "$cfg/sessions/$1.json")
+    # The first match: formerNames repeats old session ids after it.
+    id=$(grep -o '"sessionId":"[^"]*"' "$cfg/sessions/$1.json" | head -1 | cut -d'"' -f4)
+    [ -n "$id" ] || exit 1
+    cwd=$(grep -o '"cwd":"[^"]*"' "$cfg/sessions/$1.json" | head -1 | cut -d'"' -f4)
     f=$(ls "$cfg"/projects/*/"$id".jsonl 2>/dev/null | head -1)
     [ -n "$f" ] && printf '%s\\n%s\\n' "$f" "$cwd"`, [String(pid)]);
   const [path, cwd] = r.stdout.split("\n");
@@ -323,12 +325,14 @@ function promptBox(terminal) {
   const [a, b] = rules.slice(-2);
   if (!texts[a + 1]?.startsWith("❯")) return null;
   const width = rows[a].cells.length - 4;
+  // Claude's hints are faint: they aren't the draft.
+  const typed = (i) => rows[i].cells.map((c) => c.faint ? " " : c.text || " ").join("").trimEnd().slice(2);
   let draft = "";
   const lines = [];
   for (let i = a + 1; i < b; i++) {
-    const cells = rows[i].cells.slice(2), text = texts[i].slice(2);
+    const cells = rows[i].cells.slice(2), text = typed(i);
     if (i > a + 1) {
-      const prev = texts[i - 1].slice(2), word = text.split(" ")[0];
+      const prev = typed(i - 1), word = text.split(" ")[0];
       draft += prev.length + 1 + word.length > width ? " " : "\n";
     }
     lines.push({ row: from + i, at: draft.length, cells });
