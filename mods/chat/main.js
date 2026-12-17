@@ -1,0 +1,803 @@
+// A Claude Code pane drawn as a chat (`pane.view {mod: "chat"}`, props {pane, terminal}):
+// read from its jsonl transcript, typed into its terminal.
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import { props, hc, exec, run, theme, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
+import { writeFile, mkdir, exists } from "fs/promises";
+import { Buffer } from "buffer";
+import { createHash } from "crypto";
+
+const SHOWN = 300; // rows drawn: older ones aren't worth the layout cost
+const CACHE = `${appHome()}/cache/chat`;
+const MOD = `${appHome()}/mods/chat`;
+
+// terminal → the chat that last showed it. Switching to the terminal and back makes a new copy:
+// it takes over the old one's transcript, images and scroll position instead of rebuilding them.
+const LAST = new Map();
+// The input binds these keys itself: ours, matched at the input's depth and added later, win.
+let BOUND = false;
+
+const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
+
+// pid → config dir (CLAUDE_CONFIG_DIR) → sessions/<pid>.json → projects/*/<sessionId>.jsonl
+// A terminal on another machine (`p1/t1`) has its Claude and its files there.
+// Runs where the transcript is. `rows path from`: the complete lines after `from`, cut to what the chat
+// reads, after a "consumed-up-to total" line; an image keeps only its [line offset, index] to fetch it by.
+// `image path offset index`: that image's base64.
+const TRANSCRIPT = `
+import json, sys
+mode, path, start = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def images(c):
+    for b in c if isinstance(c, list) else []:
+        if b.get("type") == "image": yield b
+        elif b.get("type") == "tool_result": yield from (x for x in images(b.get("content")) if x.get("type") == "image")
+f = open(path, "rb")
+if mode == "image":
+    f.seek(start)
+    print(list(images(json.loads(f.readline())["message"]["content"]))[int(sys.argv[4])]["source"]["data"])
+    sys.exit()
+def slim(o, off):
+    t = o.get("type")
+    if t == "attachment":
+        a = o.get("attachment")
+        return o if isinstance(a, dict) and a.get("type") == "queued_command" else None
+    if t == "system" and o.get("subtype") == "turn_duration": return {"type": t, "subtype": "turn_duration"}
+    if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
+    c = (o.get("message") or {}).get("content")
+    for k, im in enumerate(images(c)): im["source"] = {"media_type": (im.get("source") or {}).get("media_type"), "ref": [off, k]}
+    if isinstance(c, list):
+        keep = []
+        for b in c:
+            k = b.get("type")
+            if k == "tool_result":
+                ims = list(images(b.get("content")))
+                if ims: keep.append({"type": k, "tool_use_id": b.get("tool_use_id"), "content": ims})
+            elif k == "tool_use": keep.append({"type": k, "id": b.get("id"), "name": b.get("name"), "input": {"file_path": (b.get("input") or {}).get("file_path")}})
+            elif k == "thinking": keep.append({"type": k, "thinking": b.get("thinking")})
+            else: keep.append(b)
+        c = keep
+    return {"type": t, "message": {"content": c}}
+total = f.seek(0, 2)
+f.seek(start)
+at, out, size = start, [], 0
+for line in f:
+    if not line.endswith(b"\\n") or size > 4 << 20: break
+    try: o = slim(json.loads(line), at)
+    except ValueError: o = None
+    at += len(line)
+    if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
+sys.stdout.buffer.write(("%d %d\\n" % (at, total) + "\\n".join(out)).encode())
+`;
+const transcript = (machine, args, opts) => machine ? exec("hc", ["exec", "--on", machine, "python3", "-c", TRANSCRIPT, ...args], opts) : exec("python3", ["-c", TRANSCRIPT, ...args], opts);
+const machineOf = (terminal) => terminal.includes("/") ? terminal.slice(0, terminal.indexOf("/")) : null;
+const sh = (machine, script, args, opts) =>
+  machine ? exec("hc", ["exec", "--on", machine, "sh", "-c", script, "_", ...args], opts) : exec("sh", ["-c", script, "_", ...args], opts);
+
+// watchFolder sees only this machine: there, one call waits on inotify (up to 50 s) and names the folder's newest transcript.
+const WAIT = `
+import ctypes, glob, os, select, sys
+path, size = sys.argv[1], int(sys.argv[2])
+fd = ctypes.CDLL(None).inotify_init1(os.O_CLOEXEC)
+ctypes.CDLL(None).inotify_add_watch(fd, os.path.dirname(path).encode(), 0x2 | 0x80 | 0x100)  # modify, moved to, create
+if os.path.getsize(path) == size: select.select([fd], [], [], 50)
+print(max(glob.glob(os.path.dirname(path) + "/*.jsonl"), key=os.path.getmtime))
+`;
+function remoteWatch(s) {
+  const p = exec("hc", ["exec", "--on", s.machine, "--timeout", "60", "python3", "-c", WAIT, s.path, String(s.size)], { timeout: 65000 })
+    .then((r) => [r.stdout.trim()], () => []);
+  p.cancel = () => {};
+  return p;
+}
+
+async function sessionOf(terminal) {
+  const got = JSON.parse((await hc(["get", terminal, "--json"])).stdout);
+  const pid = got.foreground?.name === "claude" ? got.foreground.pid : null;
+  if (!pid) return null;
+  const machine = machineOf(terminal);
+  const r = await sh(machine, `
+    cfg=$(tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
+    cfg=\${cfg:-$HOME/.claude}
+    id=$(sed -n 's/.*"sessionId":"\\([^"]*\\)".*/\\1/p' "$cfg/sessions/$1.json") || exit 1
+    cwd=$(sed -n 's/.*"cwd":"\\([^"]*\\)".*/\\1/p' "$cfg/sessions/$1.json")
+    f=$(ls "$cfg"/projects/*/"$id".jsonl 2>/dev/null | head -1)
+    [ -n "$f" ] && printf '%s\\n%s\\n' "$f" "$cwd"`, [String(pid)]);
+  const [path, cwd] = r.stdout.split("\n");
+  return path ? { path, cwd, machine } : null;
+}
+
+// --- transcript -> rows ---------------------------------------------------------------
+
+const SKIP_USER = /^<(local-command|system-reminder|task-notification|bash-|user-prompt)/;
+
+// A code block whose fence no backtick run inside can close.
+const fence = (s, lang = "") => { const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}${lang}\n${s}\n${f}`; };
+
+// Output whose format the command tells for sure: a file shown by `cat`, a diff. Anything else stays plain.
+const LANGS = { py: "python", rs: "rust", js: "js", mjs: "js", json: "json", sh: "sh", bash: "sh", zsh: "sh", yaml: "yaml", yml: "yaml", diff: "diff", patch: "diff", mk: "makefile" };
+function outputLang(cmd) {
+  if (/^git\s+(diff|show)\b/.test(cmd ?? "")) return "diff";
+  const file = cmd?.match(/^cat\s+(\S+)$/)?.[1];
+  if (!file) return "";
+  const name = baseName(file);
+  return /^(GNU)?makefile$/i.test(name) ? "makefile" : LANGS[name.slice(name.lastIndexOf(".") + 1)] ?? "";
+}
+
+// `!cmd` typed at Claude's prompt: the command reads as the person's message, its output as a block on Claude's side.
+function shellRow(s) {
+  const cmd = s.match(/^<bash-input>([\s\S]*)<\/bash-input>/)?.[1].trim();
+  if (cmd) return { kind: "user", text: /[\n`]/.test(cmd) ? fence(`! ${cmd}`) : `\`! ${cmd}\``, cmd };
+  const out = s.match(/^<bash-stdout>([\s\S]*?)<\/bash-stdout><bash-stderr>([\s\S]*?)<\/bash-stderr>/);
+  if (!out) return null;
+  const text = [out[1], out[2]].filter((x) => x.trim()).join("\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+  return text.trim() ? { kind: "shell", text } : "";
+}
+
+function userText(s) {
+  const cmd = s.match(/<command-name>([^<]*)<\/command-name>(?:[\s\S]*?<command-args>([^<]*)<\/command-args>)?/);
+  if (cmd) return `${cmd[1]} ${cmd[2] ?? ""}`.trim();
+  s = s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+  // Claude Code wraps pasted text in tags; a block keeps its lines, which markdown would run together.
+  s = s.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g, (_, p) => fence(p));
+  return SKIP_USER.test(s) ? "" : s;
+}
+
+const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
+const blocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+
+// One record → rows appended to `rows`: {kind: user|text|thinking|tools|image, ...}.
+function addRecord(rows, o) {
+  // Claude's turn is over: background shells keep its status "working", but nothing more is coming.
+  if (o.type === "system") { if (o.subtype === "turn_duration") rows.idle = true; return; }
+  if (o.isSidechain || o.isMeta || o.isCompactSummary) return;
+  // A message sent while Claude works is recorded where it took it in, as an attachment.
+  const a = o.attachment;
+  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human" && typeof a.prompt === "string") rows.push({ kind: "user", text: a.prompt });
+  const m = o.message;
+  if (!m) return;
+  rows.idle = false;
+  for (const b of blocks(m.content)) {
+    if (o.type === "user") {
+      if (b.type === "text") {
+        const t = shellRow(b.text) ?? userText(b.text);
+        if (t?.cmd) rows.cmd = t.cmd;
+        if (t?.kind === "shell") t.lang = outputLang(rows.cmd);
+        if (t?.kind) rows.push(t); else if (t) rows.push({ kind: "user", text: t });
+      }
+      else if (b.type === "image") rows.push({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
+      // Images a tool returned are its output, not the chat: kept aside for the answer that names their files.
+      else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") (rows.read ??= []).push({ data: c.source?.data, ref: c.source?.ref, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id) });
+    } else if (o.type === "assistant") {
+      if (b.type === "text" && b.text.trim()) {
+        const images = (rows.read ?? []).filter((r) => r.path && !r.used && b.text.includes(baseName(r.path)));
+        for (const r of images) r.used = true;
+        rows.push({ kind: "text", text: b.text, images });
+      }
+      else if (b.type === "thinking" && b.thinking?.trim()) rows.push({ kind: "thinking", text: b.thinking });
+      else if (b.type === "tool_use") {
+        if (b.name === "Read") (rows.reads ??= new Map()).set(b.id, b.input?.file_path);
+        const last = rows[rows.length - 1];
+        if (last?.kind === "tools") last.names.push(b.name); else rows.push({ kind: "tools", names: [b.name] });
+      }
+    }
+  }
+}
+
+function toolsLine(names) {
+  const n = new Map();
+  for (const x of names) n.set(x, (n.get(x) ?? 0) + 1);
+  return [...n].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
+}
+
+// --- markdown helpers -------------------------------------------------------------------
+
+const PATHLIKE = /^(~\/|\/|\.{1,2}\/)?[\w.@-]+(\/[\w.@-]+)*\.\w+(:\d+(:\d+)?)?$|^(~|\/)[\w.@\/-]+$/;
+
+function absPath(p, cwd) {
+  if (p.startsWith("~/")) return home() + p.slice(1);
+  if (p.startsWith("/")) return p;
+  return `${cwd}/${p}`;
+}
+
+// `path:line` code spans become links; links with a non-web target point at files.
+function linkFiles(md, cwd) {
+  const parts = md.split(/(```[\s\S]*?```)/);
+  return parts.map((part, i) => i % 2 ? part : part
+    .replace(/(?<!\[)`([^`\n]+)`(?!\])/g, (m, p) => PATHLIKE.test(p) && p.includes("/") || /\.\w+:\d+$/.test(p) ? `[\`${p}\`](file://${encodeURI(absPath(p, cwd))})` : m)
+    .replace(/\]\((?!https?:|mailto:|file:|#)([^)\s]+)\)/g, (_m, p) => `](file://${encodeURI(absPath(p.replace(/^<|>$/g, ""), cwd))})`)
+  ).join("");
+}
+
+const IMAGE = /!\[[^\]]*\]\(<?((?:~|\/)[^)>\s]+\.(?:png|jpe?g|gif|webp|svg))>?\)/g;
+// An image file named by its path in a code span: shown too, when the file is there.
+const NAMED_IMAGE = /`([^`\s]*\/[^`\s]+\.(?:png|jpe?g|gif|webp))`/g;
+
+// Splits markdown around ```mermaid blocks, ![](local image) references and the image rows it names.
+function pieces(md, images = []) {
+  const out = [], left = [...images];
+  let at = 0;
+  for (const m of md.matchAll(/```mermaid\n([\s\S]*?)```/g)) {
+    textPieces(out, md.slice(at, m.index), left);
+    out.push({ mermaid: m[1] });
+    at = m.index + m[0].length;
+  }
+  textPieces(out, md.slice(at), left);
+  if (left.length) out.push({ images: left.map((row) => ({ row })) });
+  return out;
+}
+
+// Images go after the paragraph that references them, in one row, so its text reads unbroken.
+function textPieces(out, md, left) {
+  for (const para of md.split(/(?<=\n[ \t]*\n)/)) {
+    const files = [];
+    const text = para.replace(IMAGE, (_m, file) => { files.push({ file }); return ""; });
+    for (const row of left.filter((r) => para.includes(baseName(r.path)))) { files.push({ row }); left.splice(left.indexOf(row), 1); }
+    const shown = (file) => files.some((f) => baseName(f.file ?? f.row.path) === baseName(file));
+    for (const [, file] of text.matchAll(NAMED_IMAGE)) if (!shown(file)) files.push({ file, named: true });
+    const last = out[out.length - 1];
+    if (last?.md != null) last.md += text;
+    else if (text.trim()) out.push({ md: text });
+    if (files.length) out.push({ images: files });
+  }
+}
+
+// Claude's prompt box: the rows between the last two rules, "❯ " then two-space indents.
+// Its TUI wraps lines itself, so a row break is a newline unless the next word wouldn't have fit.
+// Returns the draft and, per box row, its screen row and where it starts in the draft.
+function promptBox(terminal) {
+  const total = terminalRows(terminal, 0, 0)?.total;
+  if (!total) return null;
+  const from = Math.max(0, total - 100);
+  const rows = terminalRows(terminal, from, total - from).rows;
+  const texts = rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+  const rules = texts.flatMap((s, i) => /^─{8,}$/.test(s) ? [i] : []);
+  if (rules.length < 2) return null;
+  const [a, b] = rules.slice(-2);
+  if (!texts[a + 1]?.startsWith("❯")) return null;
+  const width = rows[a].cells.length - 4;
+  let draft = "";
+  const lines = [];
+  for (let i = a + 1; i < b; i++) {
+    const cells = rows[i].cells.slice(2), text = texts[i].slice(2);
+    if (i > a + 1) {
+      const prev = texts[i - 1].slice(2), word = text.split(" ")[0];
+      draft += prev.length + 1 + word.length > width ? " " : "\n";
+    }
+    lines.push({ row: from + i, at: draft.length, cells });
+    draft += text;
+  }
+  return { draft, lines };
+}
+
+// The draft offset (UTF-16) at a screen cell, or null outside the box.
+function offsetAt(box, cell) {
+  const line = box.lines.find((l) => l.row === cell.row);
+  if (!line) return null;
+  let col = 2, at = line.at;
+  for (const c of line.cells) {
+    if (col >= cell.col) break;
+    col += c.wide ? 2 : 1;
+    at += (c.text || " ").length;
+  }
+  return Math.min(at, box.draft.length);
+}
+
+// The dialog Claude waits on (a question or a permission) lives only on screen, below its last rule:
+// lead lines, then numbered options ("❯" marks the current one), each with indented details.
+function askBox(terminal) {
+  const total = terminalRows(terminal, 0, 0)?.total;
+  if (!total) return null;
+  const from = Math.max(0, total - 100);
+  const texts = terminalRows(terminal, from, total - from).rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+  // A dialog's top is a ─ or ▔ rule; the prompt box's starts with "❯", and isn't one.
+  const a = texts.findLastIndex((s) => /^[─▔]{8,}$/.test(s));
+  if (a < 0 || texts[a + 1]?.startsWith("❯")) return null;
+  const lead = [], options = [], tail = [];
+  let current = 0;
+  for (const s of texts.slice(a + 1)) {
+    // "❯ 2.  Opus 5.5 ✔     For complex work": label and description apart by 2+ spaces; "▸ More models" has no number.
+    const m = s.match(/^\s*(❯)?\s*(\d+\.|▸)\s+(.*)$/);
+    if (m) {
+      if (m[1]) current = options.length;
+      const [label, ...more] = m[3].split(/\s{2,}/);
+      options.push({ num: m[2] === "▸" ? "" : m[2], label, more });
+    }
+    else if (!options.length) lead.push(s.replace(/^\s*│?\s?/, ""));
+    else if (/^\s{4,}\S/.test(s)) options[options.length - 1].more.push(s.trim());
+    else if (s.trim()) tail.push(s.trim());
+  }
+  if (!options.length) return null;
+  return { lead: lead.join("\n").trim(), options, current, tail };
+}
+
+// --- the view ---------------------------------------------------------------------------
+
+export default class Chat extends View {
+  init(_props, cx) {
+    this.rows = [];
+    this.pending = [];
+    this.session = null; // { terminal, path, cwd, size }
+    this.assets = new Map(); // key → app-relative path, or null while being made
+    this.scroll = ScrollHandle.new();
+    this.askFocus = cx.focus_handle();
+    this.input = TextareaState.new({ placeholder: "Message Claude…" });
+    this.input.set_auto_grow(1, 8);
+    this.input.on("submit", (_e, cx) => this.send(cx));
+    // A pasted image is kept as a file; its token marks where in the text it goes.
+    this.attached = [];
+    this.input.on("paste_other", (_e, cx) => {
+      const n = this.attached.length + 1, id = `image-${Date.now()}`, file = `${CACHE}/paste-${id}.png`;
+      cx.spawn(async (cx) => {
+        const r = await exec("sh", ["-c", 'wl-paste --type image/png > "$1"', "_", file]);
+        if (r.code !== 0) return notify({ title: "No image pasted", body: r.stderr, level: "error" });
+        this.attached.push({ id, file, n });
+        this.input.replace_with_token({ id, text: `[Image ${n}]`, label: `Image ${n}` });
+        cx.notify();
+      });
+    });
+    if (checking()) return;
+    cx.spawn(async (cx) => { await mkdir(CACHE, { recursive: true }).catch(() => {}); });
+    const old = LAST.get(props()?.terminal);
+    if (old?.session?.path) this.takeOver(old, cx); else this.attach(props()?.terminal, cx);
+    this.takeDraft(props()?.terminal, cx);
+    if (!BOUND) {
+      BOUND = true;
+      cx.bind_keys(["pageup", "pagedown", "end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
+    }
+    // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
+    cx.timer.every(150, (cx) => {
+      if (this.dirty) { this.dirty--; cx.notify(); }
+      // Where the reader is, for the copy that takes over after a switch to the terminal and back.
+      if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
+      if (!this.restore && this.rows.length && this.shown()) this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height };
+      // Scrolled down to the very end, by wheel or drag: new rows follow again.
+      const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
+      if (!this.stick && !this.restore && !this.target && this.rows.length && o + v >= c - 1) this.stick = true;
+      if (this.stick && !this.restore && !this.atBottom()) this.page(Infinity, cx);
+      const { pane, terminal } = props() ?? {};
+      const p = panes().find((p) => p.pane === pane), status = p?.status;
+      // Herdr keeps this copy while the pane shows its terminal: shown again, it takes the draft back.
+      const viewed = p?.view === "chat";
+      if (viewed && this.viewed === false) this.takeDraft(terminal, cx);
+      this.viewed = viewed;
+      // Claude gone for a second after being there: the pane is a terminal again.
+      if (p?.app === "claude-code") this.away = 0;
+      else if (viewed && this.away != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
+      if (status !== this.status) { this.status = status; cx.notify(); }
+      const ask = terminal ? askBox(terminal) : null;
+      if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
+        // A new dialog takes the keyboard from an empty input; its end gives it back.
+        if (ask && !this.ask && focused()?.pane === pane && !this.input.value()) this.askFocus.focus();
+        if (!ask && this.askFocus.is_focused()) this.input.focus();
+        this.ask = ask; cx.notify();
+      }
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        // Herdr hands the keyboard over whenever this pane gets it.
+        const c = await nextCommand();
+        if (c === "focus") { this.refocus(); cx.notify(); }
+        // Sent to every shown copy: the one in the focused pane goes back to the terminal.
+        if (c === "leave" && focused()?.pane === props()?.pane) this.leave();
+      }
+    });
+  }
+
+  // The old copy loses its session, which stops its reading.
+  takeOver(old, cx) {
+    old.watch?.cancel();
+    for (const k of ["session", "rows", "pending", "assets", "stick", "view"]) this[k] = old[k];
+    // The old scroll area went with its copy: scrolling to a placeholder spanning the old view puts it back.
+    if (this.view?.y > 0 && this.view.h > 0) this.hold(this.view, cx);
+    old.session = null; old.stick = false;
+    LAST.set(this.session.terminal, this);
+    this.follow(this.session, cx);
+    // Claude may have restarted into another session while no copy was shown.
+    const mine = this.session;
+    cx.spawn(async (cx) => {
+      const now = await sessionOf(mine.terminal).catch(() => null);
+      if (now && now.path !== mine.path && this.session === mine) this.attach(mine.terminal, cx);
+    });
+  }
+
+  // Keeps the reader's place while the texts are laid out again: a placeholder spanning the view keeps the
+  // content from being cut shorter than it, and the chat stays transparent until the content is back.
+  hold(view, cx) {
+    this.restore = view;
+    this.scroll.scroll_to_item(0);
+    let until = null;
+    const task = cx.timer.every(16, (cx) => {
+      if (!this.shown()) return;
+      until ??= Date.now() + 1000;
+      const back = Math.abs(this.scroll.offset().y - view.y) < 1 && this.scroll.content_size().height >= view.c - 1;
+      if (back || Date.now() > until) { this.restore = null; task.cancel(); cx.notify(); }
+    });
+  }
+
+  shown() {
+    const tab = panes().find((p) => p.pane === props()?.pane)?.tab;
+    return !tab || focused()?.tab === tab;
+  }
+
+  attach(terminal, cx) {
+    this.watch?.cancel();
+    this.session = terminal ? { terminal, path: null } : null;
+    this.rows = []; this.pending = []; this.error = null; this.stick = true;
+    cx.notify();
+    if (!terminal) return;
+    LAST.set(terminal, this);
+    const mine = this.session;
+    cx.spawn(async (cx) => {
+      const s = await sessionOf(terminal).catch((e) => { this.error = String(e); return null; });
+      if (this.session !== mine) return;
+      if (!s) { this.error ??= "Claude's session file not found yet"; cx.notify(); cx.timer.after(2000, (cx) => { if (this.session === mine) this.attach(terminal, cx); }); return; }
+      Object.assign(mine, s, { size: 0 });
+      this.follow(mine, cx);
+    });
+  }
+
+  // Reads the transcript as it grows.
+  follow(mine, cx) {
+    const terminal = mine.terminal, dir = mine.path.slice(0, mine.path.lastIndexOf("/"));
+    cx.spawn(async (cx) => {
+      while (this.session === mine) {
+        this.watch = mine.machine ? remoteWatch(mine) : watchFolder(dir);
+        await this.read(mine, cx);
+        const changed = await this.watch;
+        // /clear starts a new jsonl in the same folder: look the session up again
+        if (this.session === mine && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
+          const again = await sessionOf(terminal).catch(() => null);
+          if (again && again.path !== mine.path && this.session === mine) { this.attach(null, cx); this.attach(terminal, cx); return; }
+        }
+      }
+    });
+  }
+
+  // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
+  async read(s, cx) {
+    const r = await transcript(s.machine, ["rows", s.path, String(s.size)], { timeout: 60000 });
+    if (this.session !== s || r.code !== 0) return;
+    const [head, ...lines] = r.stdout.split("\n");
+    const [at, total] = head.split(" ").map(Number);
+    if (total < s.size) { s.size = 0; this.rows = []; return this.read(s, cx); }
+    if (at === s.size) return;
+    s.size = at;
+    const before = this.rows.length;
+    for (const line of lines) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
+    for (const r of this.rows.slice(before)) if (r.kind === "user") this.pending.shift();
+    this.error = null;
+    cx.notify();
+    if (s.size < total) return this.read(s, cx);
+  }
+
+  // A page is a viewport-sized placeholder at the new position, revealed like a restored view
+  // (revealing the last row would show the top of a row taller than the view).
+  page(dir, cx) {
+    const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
+    const y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
+    this.stick = y >= c - v - 1;
+    this.target = { y, h: v, at: Date.now() };
+    this.scroll.scroll_to_item(0);
+    cx.notify();
+  }
+
+  atBottom() {
+    const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
+    return !this.rows.length || o.y + v.height >= c.height - 40;
+  }
+
+  send(cx) {
+    const text = this.input.value().trim();
+    const t = this.session?.terminal;
+    if (!text || !t) return;
+    const content = this.input.content();
+    const images = content.tokens.flatMap(({ range, token }) => this.attached.filter((a) => a.id === token.id).map((a) => ({ range, a })));
+    this.input.set_value("");
+    this.attached = [];
+    // Shown until Claude writes it to the transcript, which can wait for its turn.
+    this.pending.push(text);
+    this.stick = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
+        : await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (r.code !== 0) { this.pending.splice(this.pending.indexOf(text), 1); this.input.set_value(text); notify({ title: "Not sent", body: r.stderr || r.stdout, level: "error" }); cx.notify(); }
+    });
+  }
+
+  // Claude takes an image as its path pasted alone, so text and paths go in turn, then Enter.
+  async sendWithImages(t, text, images, cx) {
+    let at = 0;
+    const paste = (s) => s && run("terminal.paste", { terminal: t, text: s });
+    for (const { range, a } of images) {
+      paste(at ? text.slice(at, range.start) : text.slice(0, range.start).trimStart());
+      const put = this.session?.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
+      if (put && put.code !== 0) return put;
+      paste(put ? JSON.parse(put.stdout).path : a.file);
+      // Claude reads the file before the text after it may land.
+      await cx.sleep(300);
+      at = range.end;
+    }
+    paste(text.slice(at).trimEnd());
+    await cx.sleep(200);
+    run("terminal.send_key", { terminal: t, keys: "enter" });
+    return { code: 0 };
+  }
+
+  // The draft moves between Claude's prompt and this input, cursor and all, so only one holds it.
+  takeDraft(terminal, cx) {
+    const box = terminal && promptBox(terminal);
+    if (!box?.draft) return;
+    run("terminal.select", { terminal, at: "cursor" });
+    cx.timer.after(50, (cx) => {
+      const cell = terminals().find((t) => t.address === terminal)?.selection?.start;
+      run("terminal.clear_selection", { terminal });
+      const at = (cell && offsetAt(box, cell)) ?? box.draft.length;
+      this.input.set_value(box.draft);
+      this.input.set_selected_range({ start: at, end: at });
+      const before = [...box.draft.slice(0, at)].length, after = [...box.draft.slice(at)].length;
+      // Spare presses do nothing in an empty prompt; a row break guessed wrong is still one character.
+      for (let i = 0; i < after + 2; i++) run("terminal.send_key", { terminal, keys: "delete" });
+      for (let i = 0; i < before + 2; i++) run("terminal.send_key", { terminal, keys: "backspace" });
+      cx.notify();
+    });
+  }
+
+  leave() {
+    const { pane, terminal } = props() ?? {};
+    const text = this.input.value();
+    if (terminal && text) {
+      run("terminal.paste", { terminal, text });
+      const after = [...text.slice(this.input.selected_range().end)].length;
+      for (let i = 0; i < after; i++) run("terminal.send_key", { terminal, keys: "left" });
+      this.input.set_value("");
+      this.attached = [];
+    }
+    run("pane.view", { pane, mod: "chat" });
+  }
+
+  key(keys) {
+    const terminal = this.session?.terminal;
+    if (terminal) run("terminal.send_key", { terminal, keys });
+  }
+
+  // Copies the input's selection; otherwise goes to Claude, where a second press soon after closes the session.
+  ctrlC(cx) {
+    const { start, end } = this.input.selected_range();
+    if (start !== end) return cx.write_to_clipboard(this.input.value().slice(start, end));
+    this.key("ctrl-c");
+    this.exitHint = Date.now();
+    cx.notify();
+    cx.timer.after(1500, (cx) => { if (Date.now() - this.exitHint >= 1500) { this.exitHint = 0; cx.notify(); } });
+  }
+
+  // Arrows rather than digits: they pick an option the same way in every Claude dialog.
+  answer(i) {
+    const terminal = props()?.terminal;
+    const d = i - this.ask.current;
+    for (let k = 0; k < Math.abs(d); k++) run("terminal.send_key", { terminal, keys: d > 0 ? "down" : "up" });
+    run("terminal.send_key", { terminal, keys: "enter" });
+  }
+
+  askCard(t) {
+    const ask = this.ask;
+    // Keys go to Claude's dialog itself (←/→ change effort in /model, letters are shortcuts); the screen shows the result.
+    const KEYS = ["up", "down", "left", "right", "enter", "escape", "tab"];
+    return v_flex().id("ask").track_focus(this.askFocus).w_full().max_w(900).mx_auto().px(24).pb(6).gap(6)
+      .on_key_down((e, cx) => {
+        const m = e.modifiers;
+        if (!KEYS.includes(e.key) && !(e.key_char && !m.control && !m.alt && !m.platform)) return;
+        run("terminal.send_key", { terminal: props()?.terminal, keys: e.keystroke });
+        cx.stop_propagation();
+      })
+      .when(Boolean(ask.lead), (el) => el.child(this.markdown("ask-lead", ask.lead)))
+      .children(ask.options.map((o, i) => v_flex().id(`ask-${i}`).px(12).py(8).rounded(10).border_1()
+        .border_color(i === ask.current ? t.accent : t.border).bg(t.raised).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.answer(i); })
+        .child(div().text_size(14).font_medium().child(o.num ? `${o.num} ${o.label}` : o.label))
+        .when(o.more.length > 0, (el) => el.child(div().text_size(13).text_color(t.dim).child(o.more.join(" "))))))
+      .children(ask.tail.map((line) => div().text_size(13).text_color(t.dim).child(line)));
+  }
+
+  openLink(url) {
+    if (!url.startsWith("file://")) return exec("xdg-open", [url]);
+    exec(`${home()}/projects/bin/smart-subl`, [decodeURI(url.slice(7))]);
+  }
+
+  // An image row's or a diagram's file in the app folder with its size, made once (async); null until ready.
+  // The size is needed up front: an image laid out before its file loads gets no height and overlaps what follows.
+  asset(key, make) {
+    if (!this.assets.has(key)) {
+      this.assets.set(key, null);
+      make().then(async (path) => {
+        const r = await exec("identify", ["-format", "%w %h", `${appHome()}/${path}[0]`]);
+        const [w, h] = r.stdout.split(" ").map(Number);
+        if (!(w && h)) throw new Error(r.stderr);
+        return { path, w, h };
+      }).then((a) => this.assets.set(key, a), () => this.assets.set(key, false)).then(() => { this.dirty = 10; }); // GPUI loads the file after the first paint and doesn't repaint us
+    }
+    return this.assets.get(key);
+  }
+
+  imageData(row) {
+    const ext = (row.media ?? "image/png").split("/")[1].replace("jpeg", "jpg");
+    const s = this.session;
+    const name = `img-${hash(row.data || `${s?.path}:${row.ref}`)}.${ext}`;
+    return this.asset(name, async () => {
+      const rel = `cache/chat/${name}`;
+      if (!(await exists(`${appHome()}/${rel}`))) {
+        const got = row.data ? null : await transcript(s.machine, ["image", s.path, ...row.ref.map(String)]);
+        if (got && got.code !== 0) throw new Error(got.stderr);
+        await writeFile(`${appHome()}/${rel}`, Buffer.from(row.data || got.stdout.trim(), "base64"));
+      }
+      return rel;
+    });
+  }
+
+  imageFile(path) {
+    const abs = absPath(path, this.session?.cwd ?? home());
+    const name = `file-${hash(abs)}${abs.slice(abs.lastIndexOf("."))}`;
+    return this.asset(name, async () => {
+      const r = await exec("cp", [abs, `${CACHE}/${name}`]);
+      if (r.code !== 0) {
+        // A session on another machine names files there.
+        const m = this.session?.machine;
+        const got = m && await exec("hc", ["exec", "--on", m, "base64", "-w0", abs]);
+        if (!got || got.code !== 0) throw new Error(r.stderr);
+        await writeFile(`${CACHE}/${name}`, Buffer.from(got.stdout, "base64"));
+      }
+      return `cache/chat/${name}`;
+    });
+  }
+
+  diagram(src) {
+    const t = theme();
+    const name = `mmd-${hash(src + t.background + t.foreground)}`;
+    return this.asset(name, async () => {
+      const svg = `${CACHE}/${name}.svg`;
+      if (!(await exists(svg))) {
+        await writeFile(`${CACHE}/${name}.mmd`, src);
+        const r = await exec("node", [`${MOD}/mermaid.mjs`, `${CACHE}/${name}.mmd`, svg, t.background, t.foreground], { cwd: MOD });
+        if (r.code !== 0) throw new Error(r.stderr);
+      }
+      return `cache/chat/${name}.svg`;
+    });
+  }
+
+  markdown(id, md) {
+    return TextView.markdown(id, linkFiles(md, this.session?.cwd ?? home())).selectable(true).text_size(15)
+      .on_link_click((url) => this.openLink(url))
+      // As in the terminal: a selection is copied as made, and the keyboard stays with the input.
+      .on_selection_change((sel, cx) => { if (sel) cx.write_to_clipboard(sel.text); this.refocus(); });
+  }
+
+  refocus() { (this.ask ? this.askFocus : this.input).focus(); }
+
+  // Several images share a row at one height, wrapping when they don't fit.
+  // About three to a row of the 852px column, with room for rounding: the height fits three of their average shape.
+  pics(id, images, t) {
+    const assets = images.map((p) => p.file ? this.imageFile(p.file) : this.imageData(p.row)).filter((a, k) => !(images[k].named && a === false));
+    if (!assets.length) return div();
+    const avg = assets.reduce((s, a) => s + (a ? a.w / a.h : 4 / 3), 0) / assets.length;
+    const n = Math.min(3, assets.length);
+    const height = Math.min(240, (840 - 12 * (n - 1)) / (n * avg));
+    return h_flex().flex_wrap().gap(12).py(8).when(images[0].row?.user, (el) => el.justify_end())
+      .children(assets.map((a, k) => this.pic(`${id}-${k}`, a, t, height)));
+  }
+
+  // A thumbnail; the click opens the chat's images over the whole window.
+  pic(id, a, t, height) {
+    if (a === false) return div().text_color(t.dim).child("[image unavailable]");
+    if (!a) return div().text_color(t.dim).when(Boolean(height), (el) => el.h(height)).child("…");
+    const k = height ? Math.min(height / a.h, 852 / a.w) : Math.min(1, 720 / a.w, 360 / a.h);
+    return div().id(id).flex_none().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); })
+      .child(image(a.path).w(a.w * k).h(a.h * k));
+  }
+
+  bubble(id, text, t) {
+    return h_flex().justify_end().child(div().min_w(0).max_w(640).px(20).py(12).rounded(22).bg(t.accent + "1f").child(this.markdown(id, text)));
+  }
+
+  renderRow(row, i, t, images) {
+    const id = `r${this.rows.length > SHOWN ? i + this.rows.length - SHOWN : i}`;
+    switch (row.kind) {
+      case "user":
+        return this.bubble(id, row.text, t);
+      case "thinking":
+        return div().opacity(0.6).italic().child(this.markdown(id, row.text));
+      case "shell":
+        return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
+      case "tools":
+        return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
+      case "image":
+        return this.pics(id, images, t);
+      default:
+        return v_flex().gap(8).children(pieces(row.text, row.images).map((p, j) =>
+          p.mermaid != null ? this.mermaidBlock(`${id}-${j}`, p.mermaid, t)
+          : p.images ? this.pics(`${id}-${j}`, p.images, t)
+          : this.markdown(`${id}-${j}`, p.md)));
+    }
+  }
+
+  mermaidBlock(id, src, t) {
+    const svg = this.diagram(src);
+    return svg ? this.pic(id, svg, t) : this.markdown(id, "```mermaid\n" + src + "```");
+  }
+
+  // Rows to draw: adjacent images share a row.
+  items(rows) {
+    const out = [];
+    rows.forEach((row, i) => {
+      const last = out[out.length - 1];
+      if (row.kind === "image" && last?.row.kind === "image") last.images.push({ row });
+      else out.push({ row, i, images: [{ row }] });
+    });
+    this.drawn = (this.restore ?? this.target ? 1 : 0) + out.length + this.pending.length + ((this.status === "working" && !this.rows.idle) || this.pending.length > 0 ? 1 : 0);
+    return out;
+  }
+
+  // Every image the chat shows, in order: the viewer steps through them all.
+  allImages() {
+    const out = [];
+    for (const row of this.rows.slice(-SHOWN)) {
+      const groups = row.kind === "image" ? [[{ row }]]
+        : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
+      for (const g of groups) for (const p of g) { const a = p.file ? this.imageFile(p.file) : this.imageData(p.row); if (a) out.push(a); }
+    }
+    return out;
+  }
+
+  openViewer(a) {
+    const all = this.allImages().map(({ path, w, h }) => ({ path, w, h })), i = all.findIndex((x) => x.path === a.path);
+    const list = i < 0 ? [{ path: a.path, w: a.w, h: a.h }] : all;
+    openOverlay({ mod: "chat-image", kind: "dialog", width: 1, height: 1, frame: "none", props: { list, i: Math.max(0, i) } });
+  }
+
+  render() {
+    const t = theme();
+    const rows = this.rows.slice(-SHOWN);
+    const empty = !this.session ? "No terminal here"
+      : this.error ?? (!rows.length ? "…" : null);
+    const anchor = this.restore ?? this.target;
+    return v_flex().id("chat").key_context("ChatView").size_full()
+      .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
+      .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
+      .on_action("chat_end", (_e, cx) => this.page(Infinity, cx))
+      .on_action("chat_escape", () => this.key("escape")).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
+      .on_action("chat_shift-enter", () => this.input.replace("\n")).on_action("chat_alt-enter", () => this.input.replace("\n"))
+      // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.
+      .on_key_down((e, cx) => {
+        const m = e.modifiers;
+        if (!m.control && !m.alt) return;
+        this.key(e.keystroke);
+        cx.stop_propagation();
+      }).bg(t.background).text_color(t.foreground)
+      .child(empty
+        ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
+        : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
+          .on_scroll_wheel((e) => { if (e.delta.y > 0) this.stick = false; }).items_center()
+          .on_mouse_up("left", () => this.refocus())
+          .when(Boolean(this.restore), (el) => el.opacity(0))
+          .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
+          .children(this.items(rows).map(({ row, i, images }) => div().w_full().max_w(900).px(24).py(6).child(this.renderRow(row, i, t, images))))
+          .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, text, t))))
+          .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
+            .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
+      .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
+      .when(Boolean(this.exitHint), (el) => el.child(h_flex().w_full().justify_center().px(24)
+        .child(div().w_full().max_w(900).text_size(13).text_color(t.dim).child("Press Ctrl-C again to close the session"))))
+      .child(h_flex().w_full().justify_center().px(24).pb(14).pt(6)
+        .child(v_flex().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
+          .when(this.attached.length > 0, (el) => el.child(this.thumbs(t)))
+          .child(Textarea.new(this.input).w_full().text_size(15)
+            .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text)))));
+  }
+
+  // Images still in the text, numbered as their tokens are.
+  thumbs(t) {
+    const ids = this.input.tokens().map((s) => s.token.id);
+    return h_flex().gap(8).children(this.attached.filter((a) => ids.includes(a.id)).map((a) =>
+      v_flex().gap(2).items_center().text_size(12).text_color(t.dim)
+        .child(this.pic(`paste-${a.id}`, this.imageFile(a.file), t, 64)).child(`Image ${a.n}`)));
+  }
+}
