@@ -422,8 +422,17 @@ function askBox(terminal) {
 
 // --- the view ---------------------------------------------------------------------------
 
+// A row keeps what it drew: the chat's own render only places rows, so a new row or a tick rebuilds no other.
+class Row extends View {
+  init(props) { this.p = props; }
+  update(props) { this.p = props; }
+  render() { return this.p.chat.drawRow(this.p.i); }
+}
+
 export default class Chat extends View {
   init(_props, cx) {
+    this.views = new Map(); // first row index of a drawn item → its Row
+    this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
     this.rows = [];
     this.pending = [];
     this.session = null; // { terminal, path, cwd, size }
@@ -456,7 +465,11 @@ export default class Chat extends View {
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
-      if (this.dirty) { this.dirty--; cx.notify(); }
+      if (this.dirty) {
+        this.dirty--;
+        for (const i of this.redraw) { const v = i == null ? null : this.views.get(i); if (i == null) cx.notify(); else if (v) cx.notify(v); }
+        if (!this.dirty) this.redraw.clear();
+      }
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
       if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
       if (!this.restore && this.rows.length && this.shown()) this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height };
@@ -498,6 +511,7 @@ export default class Chat extends View {
   takeOver(old, cx) {
     old.watch?.cancel();
     for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached"]) this[k] = old[k];
+    this.syncViews(cx);
     const typed = old.input.content();
     if (typed.text) this.input.set_value(typed);
     // The old scroll area went with its copy: scrolling to a placeholder spanning the old view puts it back.
@@ -536,6 +550,7 @@ export default class Chat extends View {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
     this.rows = []; this.pending = []; this.error = null; this.stick = true;
+    this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
     LAST.set(terminal, this);
@@ -580,6 +595,7 @@ export default class Chat extends View {
     for (const line of lines) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
     for (const r of this.rows.slice(before)) if (r.kind === "user") this.pending.shift();
     this.error = null;
+    this.syncViews(cx, before - 1);
     cx.notify();
     if (s.size < total) return this.read(s, cx);
   }
@@ -722,6 +738,7 @@ export default class Chat extends View {
   // An image row's or a diagram's file in the app folder with its size, made once (async); null until ready.
   // The size is needed up front: an image laid out before its file loads gets no height and overlaps what follows.
   asset(key, make) {
+    if (!this.assets.has(key) || this.assets.get(key) === null) (this.waiting ??= new Map()).set(key, [...(this.waiting.get(key) ?? []), this.drawing ?? null]);
     if (!this.assets.has(key)) {
       this.assets.set(key, null);
       make().then(async (path) => {
@@ -729,7 +746,7 @@ export default class Chat extends View {
         const [w, h] = r.stdout.split(" ").map(Number);
         if (!(w && h)) throw new Error(r.stderr);
         return { path, w, h };
-      }).then((a) => this.assets.set(key, a), () => this.assets.set(key, false)).then(() => { this.dirty = 10; }); // GPUI loads the file after the first paint and doesn't repaint us
+      }).then((a) => this.assets.set(key, a), () => this.assets.set(key, false)).then(() => { for (const i of this.waiting.get(key) ?? []) this.redraw.add(i); this.waiting.delete(key); this.dirty = 10; }); // GPUI loads the file after the first paint and doesn't repaint us
     }
     return this.assets.get(key);
   }
@@ -834,7 +851,7 @@ export default class Chat extends View {
   }
 
   renderRow(row, i, t, images) {
-    const id = `r${i + this.first}`;
+    const id = `r${i}`;
     switch (row.kind) {
       case "user":
         return this.bubble(id, row.text, t);
@@ -861,18 +878,6 @@ export default class Chat extends View {
     return svg ? this.pic(id, svg, t) : this.markdown(id, "```mermaid\n" + src + "```");
   }
 
-  // Rows to draw: adjacent images share a row.
-  items(rows) {
-    const out = [];
-    rows.forEach((row, i) => {
-      const last = out[out.length - 1];
-      if (row.kind === "image" && last?.row.kind === "image") last.images.push({ row });
-      else out.push({ row, i, images: [{ row }] });
-    });
-    this.drawn = (this.restore ?? this.target ? 1 : 0) + out.length + this.pending.length + ((this.status === "working" && !this.rows.idle) || this.pending.length > 0 ? 1 : 0);
-    return out;
-  }
-
   // Every image the chat shows, in order: the viewer steps through them all.
   allImages() {
     const out = [];
@@ -888,6 +893,28 @@ export default class Chat extends View {
     const all = this.allImages().map(({ path, w, h }) => ({ path, w, h })), i = all.findIndex((x) => x.path === a.path);
     const list = i < 0 ? [{ path: a.path, w: a.w, h: a.h }] : all;
     openOverlay({ mod: "chat-image", kind: "dialog", width: 1, height: 1, frame: "none", props: { list, i: Math.max(0, i) } });
+  }
+
+  // Rows get their views here, outside render where views can't be made; the last row may have grown since it drew.
+  syncViews(cx, changed = Infinity) {
+    const first = this.firstDrawn(), head = (i) => !(this.rows[i]?.kind === "image" && this.rows[i - 1]?.kind === "image");
+    while (changed > 0 && !head(changed)) changed--;
+    for (const [i, v] of this.views) if (i < first || i >= this.rows.length || !head(i)) { v.release(); this.views.delete(i); }
+    for (let i = first; i < this.rows.length; i++) {
+      if (!head(i)) continue;
+      const v = this.views.get(i);
+      if (!v) this.views.set(i, cx.new(Row, { chat: this, i }));
+      else if (i >= changed) cx.notify(v);
+    }
+  }
+
+  drawRow(i) {
+    const row = this.rows[i], images = [{ row }];
+    if (!row) return div();
+    for (let k = i + 1; row.kind === "image" && this.rows[k]?.kind === "image"; k++) images.push({ row: this.rows[k] });
+    this.drawing = i;
+    try { return div().w_full().when(row.kind !== "edit", (e) => e.max_w(900)).px(24).py(6).child(this.renderRow(row, i, theme(), images)); }
+    finally { this.drawing = null; }
   }
 
   firstDrawn() {
@@ -924,7 +951,7 @@ export default class Chat extends View {
           .on_mouse_up("left", () => this.refocus())
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
-          .children(this.items(rows).map(({ row, i, images }) => div().w_full().when(row.kind !== "edit", (e) => e.max_w(900)).px(24).py(6).child(this.renderRow(row, i, t, images))))
+          .children([...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0]).map(([, v]) => v))
           .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t))))
           .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
             .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
