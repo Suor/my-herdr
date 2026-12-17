@@ -504,6 +504,7 @@ export default class Chat extends View {
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
+      if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
       if (this.dirty) {
         this.dirty--;
         for (const i of this.redraw) { const v = i == null ? null : this.views.get(i); if (i == null) cx.notify(); else if (v) cx.notify(v); }
@@ -988,6 +989,18 @@ export default class Chat extends View {
     }
   }
 
+  // A row's view the host no longer takes is drawn in place this once, and made again on the next tick.
+  placeRows(el) {
+    for (const [i, v] of [...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0])) {
+      try { el = el.child(v); }
+      catch (e) {
+        this.views.delete(i); this.remake = true;
+        el = el.child(this.drawRow(i));
+      }
+    }
+    return el;
+  }
+
   drawRow(i) {
     const row = this.rows[i], images = [{ row }];
     if (!row) return div();
@@ -1037,7 +1050,7 @@ export default class Chat extends View {
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
           // above pushes into the room left over, not into the rows on screen.
           .child(v_flex().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
-            .children([...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0]).map(([, v]) => v))
+            .map((el) => this.placeRows(el))
             .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, (this.sent.get(text) ?? []).map((file) => ({ file }))))))
             .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
               .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…")))))
