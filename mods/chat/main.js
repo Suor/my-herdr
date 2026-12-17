@@ -152,6 +152,8 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const WROTE = 9, DIFF = 20, SHOWN = 200;
 // Transcript lines read when a chat opens: several make one row, and the chat draws ~DRAWN rows at most.
 const TAIL = 3000;
+// An image named in a message: "[Image #2]" as Claude records it, "[Image 2]" as the input wrote it.
+const CHIP = /\[Image #?(\d+)\]/g;
 function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
@@ -269,15 +271,16 @@ function addRecord(rows, o) {
   // A shell command that changed files gets their diffs too, as Claude's terminal shows under it.
   if (o.type === "user") for (const f of e?.bashEditDiff?.files ?? []) if (f.hunks?.length)
     rows.push(folded({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" }));
+  let said, pics = [];
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
         const t = shellRow(b.text) ?? userText(b.text);
         if (t?.cmd) rows.cmd = t.cmd;
         if (t?.kind === "shell") t.lang = outputLang(rows.cmd, t.text);
-        if (t?.kind) rows.push(t); else if (t) rows.push({ kind: "user", text: t });
+        if (t?.kind) rows.push(t); else if (t) rows.push(said = { kind: "user", text: t });
       }
-      else if (b.type === "image") rows.push({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
+      else if (b.type === "image") pics.push({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
       // Images a tool returned are its output, not the chat: kept aside for the answer that names their files.
       else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") (rows.read ??= []).push({ data: c.source?.data, ref: c.source?.ref, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id) });
     } else if (o.type === "assistant") {
@@ -294,6 +297,8 @@ function addRecord(rows, o) {
       }
     }
   }
+  // A message's own images show in it, as they did in the input; alone they are a row of their own.
+  if (said && pics.length) said.pics = pics; else rows.push(...pics);
 }
 
 function toolsLine(names) {
@@ -448,6 +453,7 @@ export default class Chat extends View {
   init(_props, cx) {
     this.views = new Map(); // first row index of a drawn item → its Row
     this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
+    this.sent = new Map(); // a pending message → the files of its pasted images
     this.rows = [];
     this.pending = [];
     this.session = null; // { terminal, path, cwd, size }
@@ -525,7 +531,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached", "sent"]) this[k] = old[k];
     this.syncViews(cx);
     const typed = old.input.content();
     if (typed.text) this.input.set_value(typed);
@@ -608,7 +614,10 @@ export default class Chat extends View {
     s.size = at;
     const before = this.rows.length;
     for (const line of lines) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
-    for (const r of this.rows.slice(before)) if (r.kind === "user") this.pending.shift();
+    for (const r of this.rows.slice(before)) if (r.kind === "user") {
+      const files = this.sent.get(this.pending.shift());
+      for (const [k, p] of (r.pics ?? []).entries()) p.file ??= files?.[k];
+    }
     this.error = null;
     this.syncViews(cx, before - 1);
     cx.notify();
@@ -641,6 +650,8 @@ export default class Chat extends View {
     this.attached = [];
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.pending.push(text);
+    // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
+    if (images.length) this.sent.set(text, images.map(({ a }) => a.file));
     this.stick = true;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -841,8 +852,16 @@ export default class Chat extends View {
       .child(image(a.path).w(a.w * k).h(a.h * k));
   }
 
-  bubble(id, text, t) {
-    return h_flex().justify_end().child(div().min_w(0).max_w(640).px(20).py(12).rounded(22).bg(t.accent + "1f").child(this.markdown(id, text)));
+  // As the input showed it: the images over the text, each named in it by a chip.
+  bubble(id, text, t, pics = []) {
+    const n = [...text.matchAll(CHIP)].map((m) => m[1]);
+    const md = text.replace(CHIP, (_m, k) => `\u2060Image ${k}\u2060`), view = this.markdown(id, md);
+    const shown = linkFiles(md, this.session?.cwd ?? home());
+    for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
+    return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")
+      .when(pics.length > 0, (el) => el.child(h_flex().gap(8).children(pics.map((p, k) => v_flex().gap(2).items_center().text_size(12).text_color(t.dim)
+        .child(this.pic(`${id}-pic-${k}`, p.file ? this.imageFile(p.file) : this.imageData(p), t, 64)).child(`Image ${n[k] ?? k + 1}`)))))
+      .child(view));
   }
 
   edit(id, row, t) {
@@ -869,7 +888,7 @@ export default class Chat extends View {
     const id = `r${i}`;
     switch (row.kind) {
       case "user":
-        return this.bubble(id, row.text, t);
+        return this.bubble(id, row.text, t, row.pics);
       case "thinking":
         return div().opacity(0.6).italic().child(this.markdown(id, row.text));
       case "shell":
@@ -897,7 +916,7 @@ export default class Chat extends View {
   allImages() {
     const out = [];
     for (const row of this.rows.slice(this.firstDrawn())) {
-      const groups = row.kind === "image" ? [[{ row }]]
+      const groups = row.kind === "image" ? [[{ row }]] : row.pics ? [row.pics.map((p) => ({ row: p, file: p.file }))]
         : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
       for (const g of groups) for (const p of g) { const a = p.file ? this.imageFile(p.file) : this.imageData(p.row); if (a) out.push(a); }
     }
@@ -970,7 +989,7 @@ export default class Chat extends View {
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
           .children([...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0]).map(([, v]) => v))
-          .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t))))
+          .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, (this.sent.get(text) ?? []).map((file) => ({ file }))))))
           .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
             .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
