@@ -442,6 +442,22 @@ function askBox(terminal) {
 
 // --- the view ---------------------------------------------------------------------------
 
+// Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
+const POS = "positions", KEEP = 50;
+function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
+function savePos(path, { y, h, c }) {
+  let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
+  const was = all[path];
+  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1) return;
+  all[path] = { y, h, c, at: Date.now() };
+  const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
+  localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
+}
+
+// What was typed, by terminal: a reload or restart makes a new copy that finds no old one to take it from.
+const DRAFTS = "drafts";
+function draftsAll() { try { return JSON.parse(localStorage.getItem(DRAFTS) ?? "{}"); } catch { return {}; } }
+
 // A row keeps what it drew: the chat's own render only places rows, so a new row or a tick rebuilds no other.
 class Row extends View {
   init(props) { this.p = props; }
@@ -479,7 +495,9 @@ export default class Chat extends View {
     cx.spawn(async (cx) => { await mkdir(CACHE, { recursive: true }).catch(() => {}); });
     const old = LAST.get(props()?.terminal);
     if (old?.session?.path) this.takeOver(old, cx); else this.attach(props()?.terminal, cx);
-    this.takeDraft(props()?.terminal, cx);
+    this.restoreDraft(props()?.terminal);
+    // Claude's prompt is the person's while the pane shows the terminal: only a chat on screen takes its draft.
+    if (panes().find((p) => p.pane === props()?.pane)?.view === "chat") this.takeDraft(props()?.terminal, cx);
     if (!BOUND) {
       BOUND = true;
       cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
@@ -493,7 +511,10 @@ export default class Chat extends View {
       }
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
       if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
-      if (!this.restore && this.rows.length && this.shown()) this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height };
+      if (!this.restore && this.rows.length && this.shown()) {
+        this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height };
+        if (this.session?.path) savePos(this.session.path, { ...this.view, first: this.first });
+      }
       // Scrolled down to the very end, by wheel or drag: new rows follow again.
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
       if (!this.stick && !this.restore && !this.target && this.rows.length && o + v >= c - 1) this.stick = true;
@@ -503,6 +524,7 @@ export default class Chat extends View {
       // Herdr keeps this copy while the pane shows its terminal: shown again, it takes the draft back.
       const viewed = p?.view === "chat";
       if (viewed && this.viewed === false) this.takeDraft(terminal, cx);
+      if (terminal) this.saveDraft(terminal);
       this.viewed = viewed;
       // Claude gone for a second after being there: the pane is a terminal again.
       if (p?.app === "claude-code") this.away = 0;
@@ -531,7 +553,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached", "sent"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached", "sent", "minH", "pinned"]) this[k] = old[k];
     this.syncViews(cx);
     const typed = old.input.content();
     if (typed.text) this.input.set_value(typed);
@@ -570,7 +592,7 @@ export default class Chat extends View {
   attach(terminal, cx) {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
-    this.rows = []; this.pending = []; this.error = null; this.stick = true;
+    this.rows = []; this.pending = []; this.error = null; this.stick = true; this.minH = null; this.pinned = null;
     this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
@@ -620,6 +642,8 @@ export default class Chat extends View {
     }
     this.error = null;
     this.syncViews(cx, before - 1);
+    const pos = !before && this.rows.length ? loadPos(s.path) : null;
+    if (pos && pos.c - pos.y - pos.h > 1) { this.stick = false; this.minH = pos.c; this.pinned = pos.first ?? null; this.syncViews(cx); this.hold(pos, cx); }
     cx.notify();
     if (s.size < total) return this.read(s, cx);
   }
@@ -678,6 +702,25 @@ export default class Chat extends View {
     await cx.sleep(200);
     run("terminal.send_key", { terminal: t, keys: "enter" });
     return { code: 0 };
+  }
+
+  saveDraft(terminal) {
+    const c = this.input.content(), d = c.text ? JSON.stringify({ ...c, sel: this.input.selected_range(), attached: this.attached }) : null;
+    if (d === this.savedDraft) return;
+    this.savedDraft = d;
+    const all = draftsAll();
+    if (d) all[terminal] = d; else delete all[terminal];
+    localStorage.setItem(DRAFTS, JSON.stringify(all));
+  }
+
+  restoreDraft(terminal) {
+    const d = terminal && !this.input.value() ? draftsAll()[terminal] : null;
+    if (!d) return;
+    const { text, tokens, sel, attached } = JSON.parse(d);
+    this.attached = attached ?? [];
+    this.input.set_value({ text, tokens });
+    if (sel) this.input.set_selected_range(sel);
+    this.savedDraft = d;
   }
 
   // The draft moves between Claude's prompt and this input, cursor and all, so only one holds it.
@@ -954,6 +997,8 @@ export default class Chat extends View {
   }
 
   firstDrawn() {
+    // Opened at a remembered place, the rows drawn then stay drawn, however many came after.
+    if (this.pinned != null && this.pinned < this.rows.length) return this.pinned;
     let k = this.rows.length, w = 0;
     // An edit opened by a click weighs as it was folded: opening one never drops rows above it.
     while (k > 0 && (w += 1 + (this.rows[k - 1].size ?? 0)) <= DRAWN) k--;
@@ -984,14 +1029,17 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e) => { if (e.delta.y > 0) this.stick = false; }).items_center()
+          .on_scroll_wheel((e) => { if (e.delta.y > 0) this.stick = false; })
           .on_mouse_up("left", () => this.refocus())
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
-          .children([...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0]).map(([, v]) => v))
-          .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, (this.sent.get(text) ?? []).map((file) => ({ file }))))))
-          .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
-            .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
+          // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
+          // above pushes into the room left over, not into the rows on screen.
+          .child(v_flex().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
+            .children([...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0]).map(([, v]) => v))
+            .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, (this.sent.get(text) ?? []).map((file) => ({ file }))))))
+            .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
+              .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…")))))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       .when(Boolean(this.exitHint), (el) => el.child(h_flex().w_full().justify_center().px(24)
         .child(div().w_full().max_w(900).text_size(13).text_color(t.dim).child("Press Ctrl-C again to close the session"))))
