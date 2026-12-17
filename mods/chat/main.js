@@ -209,7 +209,7 @@ function addRecord(rows, o) {
   if (o.isSidechain || o.isMeta || o.isCompactSummary) return;
   // A message sent while Claude works is recorded where it took it in, as an attachment.
   const a = o.attachment;
-  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human" && typeof a.prompt === "string") rows.push({ kind: "user", text: a.prompt });
+  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human" && typeof a.prompt === "string" && userText(a.prompt)) rows.push({ kind: "user", text: userText(a.prompt) });
   const m = o.message;
   if (!m) return;
   rows.idle = false;
@@ -858,7 +858,7 @@ export default class Chat extends View {
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
           .children(this.items(rows).map(({ row, i, images }) => div().w_full().max_w(900).px(24).py(6).child(this.renderRow(row, i, t, images))))
-          .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, text, t))))
+          .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t))))
           .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
             .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
