@@ -502,6 +502,10 @@ export default class Chat extends View {
       BOUND = true;
       cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
+    // A narrower pane makes the rows taller: a chat on screen at the bottom follows within a frame.
+    cx.timer.every(16, (cx) => {
+      if (this.stick && this.onScreen && !this.restore && !this.target && !this.atBottom()) this.page(Infinity, cx);
+    });
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
       if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
@@ -528,6 +532,7 @@ export default class Chat extends View {
       if (viewed && this.viewed === false) this.takeDraft(terminal, cx);
       if (terminal) this.saveDraft(terminal);
       this.viewed = viewed;
+      this.onScreen = viewed && this.shown();
       // Claude gone for a second after being there: the pane is a terminal again.
       if (p?.app === "claude-code") this.away = 0;
       else if (viewed && this.away != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
