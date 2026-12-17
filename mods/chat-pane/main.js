@@ -14,6 +14,9 @@ function viewSwitch(t, pane, chat) {
     .child(seg(`vs-term-${pane}`, "Terminal", !chat, () => { run("pane.focus", { pane }); run("chat.leave"); }));
 }
 
+// What an agent puts before its title: a status glyph or spinner and the separator after it.
+const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").trim();
+
 function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
@@ -72,28 +75,29 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
+    const live = p.program?.agent && clean(title);
+    const told = live && live !== p.program.name && !/^[~/]/.test(live) ? `${live} - ${p.program.key}` : null;
+    const name = p.name || told || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
-    return h_flex()
-      .id(`pane-head-${pane}`)
-      .size_full()
-      .px(14)
+    // The switch comes last and wraps onto a second line the header clips: with no room left it isn't there.
+    const head = h_flex()
+      .flex_grow(1)
+      .min_w(0)
+      .h_full()
       .gap(8)
       .items_center()
-      .when(!background, el => el.bg(t.background))
-      .text_size(12.5)
-      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
-      .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
+      .child(div().min_w(0).truncate().font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
         .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
-      .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      // Takes only room left over: it never pushes the switch out.
+      .child(div().flex_1().min_w(0).h(18).relative()
+        .child(div().absolute().inset_0().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd))))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
@@ -101,7 +105,19 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })))
-      .when(p.app === "claude-code" || p.view === "chat", el => el.child(viewSwitch(t, pane, p.view === "chat")));
+        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+    return h_flex()
+      .id(`pane-head-${pane}`)
+      .size_full()
+      .px(14)
+      .gap_x(8)
+      .flex_wrap()
+      .overflow_hidden()
+      .when(!background, el => el.bg(t.background))
+      .text_size(12.5)
+      .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
+      .on_click(() => run("pane.focus", { pane }))
+      .child(head)
+      .when(p.app === "claude-code" || p.view === "chat", el => el.child(h_flex().h_full().items_center().child(viewSwitch(t, pane, p.view === "chat"))));
   }
 }
