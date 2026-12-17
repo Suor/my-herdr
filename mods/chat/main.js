@@ -118,16 +118,20 @@ const SKIP_USER = /^<(local-command|system-reminder|task-notification|bash-|user
 // A code block whose fence no backtick run inside can close.
 const fence = (s, lang = "") => { const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}${lang}\n${s}\n${f}`; };
 
-// Output whose format the command tells for sure: a file shown by `cat`, a diff. Anything else stays plain.
-const LANGS = { md: "markdown", html: "html", css: "css", c: "c", h: "c", cpp: "cpp", go: "go", java: "java", rb: "ruby", lua: "lua", sql: "sql", py: "python", rs: "rust", js: "js", mjs: "js", json: "json", sh: "sh", bash: "sh", zsh: "sh", yaml: "yaml", yml: "yaml", diff: "diff", patch: "diff", mk: "makefile" };
-function outputLang(cmd) {
+// Output whose format the command tells for sure: a file shown by `cat`, `head` and the like, a diff. Anything else stays plain.
+// The highlighter knows a language by its name or its file extension: these are only extensions it lacks.
+const LANGS = { mk: "makefile", nut: "js" };
+const SHEBANG = { perl: "perl", python: "python", python3: "python", bash: "sh", sh: "sh", zsh: "sh", node: "js", ruby: "ruby" };
+function outputLang(cmd, text) {
   if (/^git\s+(diff|show)\b/.test(cmd ?? "")) return "diff";
-  const file = cmd?.match(/^cat\s+(\S+)$/)?.[1];
-  return file ? fileLang(file) : "";
+  const args = cmd?.match(/^(?:cat|head|tail|bat|less|more)\s+(.+)$/)?.[1].split(/\s+/).filter((a) => !/^-|^\d+$/.test(a));
+  if (!args?.length) return "";
+  return fileLang(args[args.length - 1]) || SHEBANG[text?.match(/^#!(?:\S*\/)?(?:env\s+)?(\w+)/)?.[1]] || "";
 }
 function fileLang(file) {
-  const name = baseName(file);
-  return /^(GNU)?makefile$/i.test(name) ? "makefile" : LANGS[name.slice(name.lastIndexOf(".") + 1)] ?? "";
+  const name = baseName(file), dot = name.lastIndexOf(".");
+  if (/^(GNU)?makefile$/i.test(name)) return "makefile";
+  return dot > 0 ? LANGS[name.slice(dot + 1).toLowerCase()] ?? name.slice(dot + 1).toLowerCase() : "";
 }
 
 // A file edit reads as in Claude's terminal: numbered lines, removed and added ones on red and green.
@@ -225,7 +229,7 @@ function addRecord(rows, o) {
       if (b.type === "text") {
         const t = shellRow(b.text) ?? userText(b.text);
         if (t?.cmd) rows.cmd = t.cmd;
-        if (t?.kind === "shell") t.lang = outputLang(rows.cmd);
+        if (t?.kind === "shell") t.lang = outputLang(rows.cmd, t.text);
         if (t?.kind) rows.push(t); else if (t) rows.push({ kind: "user", text: t });
       }
       else if (b.type === "image") rows.push({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
