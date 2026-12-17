@@ -154,9 +154,10 @@ function editLines({ hunks, content }) {
     return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
   });
 }
-// Pale lines and a bright mark on changed words; a dark theme tints its own red and green instead.
+// Lines as Claude's terminal colors them, changed words a step brighter; the theme's own background tells dark from light.
 function diffColor(kind, t) {
-  if (t.appearance === "dark") return { line: (kind === "+" ? t.ansi2 : t.ansi1) + "4d", word: (kind === "+" ? t.ansi2 : t.ansi1) + "99" };
+  const n = parseInt(String(t.background).slice(1, 7), 16), dark = ((n >> 16) * 299 + (n >> 8 & 255) * 587 + (n & 255) * 114) / 1000 < 128;
+  if (dark) return kind === "+" ? { line: "#022800", word: "#0f5a0a" } : { line: "#3d0100", word: "#7a1410" };
   return kind === "+" ? { line: "#dcf5e6", word: "#a4ffc8" } : { line: "#f7e7e9", word: "#ffc4cc" };
 }
 const TOKEN = /\s+|\w+|[^\w\s]/gu;
