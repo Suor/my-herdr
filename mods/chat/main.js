@@ -59,6 +59,8 @@ def slim(o, off):
     r, s = o.get("toolUseResult"), {"type": t, "message": {"content": c}}
     if isinstance(r, dict) and "structuredPatch" in r:
         s["toolUseResult"] = {"filePath": r.get("filePath"), "structuredPatch": r["structuredPatch"], "type": r.get("type"), "content": r.get("content") if r.get("type") == "create" else None}
+    if isinstance(r, dict) and isinstance(r.get("bashEditDiff"), dict):
+        s["toolUseResult"] = {"bashEditDiff": {"files": r["bashEditDiff"].get("files") or []}}
     return s
 total = f.seek(0, 2)
 f.seek(start)
@@ -116,7 +118,7 @@ const SKIP_USER = /^<(local-command|system-reminder|task-notification|bash-|user
 const fence = (s, lang = "") => { const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}${lang}\n${s}\n${f}`; };
 
 // Output whose format the command tells for sure: a file shown by `cat`, a diff. Anything else stays plain.
-const LANGS = { py: "python", rs: "rust", js: "js", mjs: "js", json: "json", sh: "sh", bash: "sh", zsh: "sh", yaml: "yaml", yml: "yaml", diff: "diff", patch: "diff", mk: "makefile" };
+const LANGS = { md: "markdown", html: "html", css: "css", c: "c", h: "c", cpp: "cpp", go: "go", java: "java", rb: "ruby", lua: "lua", sql: "sql", py: "python", rs: "rust", js: "js", mjs: "js", json: "json", sh: "sh", bash: "sh", zsh: "sh", yaml: "yaml", yml: "yaml", diff: "diff", patch: "diff", mk: "makefile" };
 function outputLang(cmd) {
   if (/^git\s+(diff|show)\b/.test(cmd ?? "")) return "diff";
   const file = cmd?.match(/^cat\s+(\S+)$/)?.[1];
@@ -130,17 +132,13 @@ function fileLang(file) {
 // A file edit reads as in Claude's terminal: numbered lines, removed and added ones on red and green.
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const WROTE = 20;
-function editHead({ file, hunks, content }, cwd) {
+function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
   const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
-  return [`Update(${path})`, `Added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`];
+  return [shell ? `${shell} ${path}` : `Update(${path})`, `Added ${plural(n("+"), "line")}, removed ${plural(n("-"), "line")}`];
 }
-function editLines({ hunks, content }) {
-  if (content != null) {
-    const lines = content.split("\n");
-    return lines.slice(0, WROTE).map((text, i) => ({ kind: " ", n: i + 1, text })).concat(lines.length > WROTE ? [{ kind: "…", text: `… +${lines.length - WROTE} lines` }] : []);
-  }
+function editLines({ hunks }) {
   return hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
     const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
@@ -216,6 +214,9 @@ function addRecord(rows, o) {
   const e = o.toolUseResult;
   if (o.type === "user" && e?.structuredPatch && (e.structuredPatch.length || e.type === "create"))
     rows.push({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null });
+  // A shell command that changed files gets their diffs too, as Claude's terminal shows under it.
+  if (o.type === "user") for (const f of e?.bashEditDiff?.files ?? []) if (f.hunks?.length)
+    rows.push({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" });
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
@@ -758,8 +759,15 @@ export default class Chat extends View {
     return h_flex().justify_end().child(div().min_w(0).max_w(640).px(20).py(12).rounded(22).bg(t.accent + "1f").child(this.markdown(id, text)));
   }
 
-  edit(row, t) {
-    const [head, sum] = editHead(row, this.session?.cwd), lines = editLines(row);
+  edit(id, row, t) {
+    const [head, sum] = editHead(row, this.session?.cwd);
+    // A new file is code to read: a highlighted block, which a row of plain divs can't color.
+    if (row.content != null) {
+      const lines = row.content.split("\n"), more = lines.length > WROTE ? `\n\n… +${lines.length - WROTE} lines` : "";
+      return v_flex().text_size(13).child(div().child(head)).child(div().text_color(t.dim).child(sum))
+        .child(div().mt(4).child(this.markdown(id, fence(lines.slice(0, WROTE).join("\n"), fileLang(row.file)) + more)));
+    }
+    const lines = editLines(row);
     const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
     return v_flex().text_size(13)
       .child(div().child(head)).child(div().text_color(t.dim).child(sum))
@@ -783,7 +791,7 @@ export default class Chat extends View {
       case "shell":
         return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
       case "edit":
-        return this.edit(row, t);
+        return this.edit(id, row, t);
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
       case "image":
