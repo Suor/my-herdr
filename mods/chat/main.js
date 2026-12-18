@@ -749,7 +749,9 @@ export default class Chat extends View {
       const cell = terminals().find((t) => t.address === terminal)?.selection?.start;
       run("terminal.clear_selection", { terminal });
       const at = (cell && offsetAt(box, cell)) ?? box.draft.length;
-      this.input.set_value(box.draft);
+      // What was typed here meanwhile stays, after the draft.
+      const mine = this.input.value();
+      this.input.set_value(mine ? `${box.draft}\n${mine}` : box.draft);
       this.input.set_selected_range({ start: at, end: at });
       const before = [...box.draft.slice(0, at)].length, after = [...box.draft.slice(at)].length;
       // Spare presses do nothing in an empty prompt; a row break guessed wrong is still one character.
@@ -775,6 +777,19 @@ export default class Chat extends View {
   key(keys) {
     const terminal = this.session?.terminal;
     if (terminal) run("terminal.send_key", { terminal, keys });
+  }
+
+  // Claude puts an interrupted message back in its prompt: it comes here, or the next one sent would join it.
+  interrupt(cx) {
+    const terminal = this.session?.terminal;
+    if (!terminal || this.ask) return this.key("escape");
+    this.key("escape");
+    let tries = 15;
+    const look = (cx) => {
+      if (promptBox(terminal)?.draft) this.takeDraft(terminal, cx);
+      else if (--tries > 0) cx.timer.after(200, look);
+    };
+    cx.timer.after(200, look);
   }
 
   // Copies the input's selection, and never goes to Claude: someone copying a selection would interrupt it. Esc does.
@@ -1100,7 +1115,7 @@ export default class Chat extends View {
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
-      .on_action("chat_escape", () => this.key("escape")).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_escape", (_e, cx) => this.interrupt(cx)).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
       // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
       .on_action("chat_shift-enter", () => this.input.replace("\n")).on_action("chat_alt-enter", () => this.input.replace("\n"))
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.

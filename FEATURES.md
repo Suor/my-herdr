@@ -53,7 +53,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 22. As in the terminal: anything selected goes to the clipboard as it is made, in prose and in edits alike.
 23. The input keeps the keyboard through any selection or click, so typing, Ctrl-V and Ctrl-C work right after.
 24. Shift+Enter and Alt+Enter break the line, shown at once. **[t]** for sending.
-25. Esc interrupts Claude. **[t]** Ctrl-C only copies the input's selection and never goes to Claude: someone copying
+25. Esc interrupts Claude, and the message Claude puts back in its prompt comes into the input, before what is
+    typed there, so the next one sent doesn't join it. **[t]** Ctrl-C only copies the input's selection and never goes to Claude: someone copying
     a selection would interrupt it (may be reconsidered).
 26. A pasted image goes into the text where the cursor was, as a chip with its thumbnail above; deleting the chip
     takes the thumbnail away; sent, it shows without being fetched again. **[t]** for pasting and sending.

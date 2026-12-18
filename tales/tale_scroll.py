@@ -98,3 +98,19 @@ def test_the_place_survives_a_restart(chat):
     c.wait(500)
     after = c.probe()["scroll"]
     assert (round(after["y"]), round(after["c"] - after["y"])) == (round(before["y"]), round(before["c"] - before["y"]))
+
+
+def test_a_taller_or_wider_pane_still_shows_the_chat(chat):
+    for w, h in ((700, 1400), (1200, 1400)):
+        c = chat(session(long(), done()), size=(700, 500))
+        c.resize(w, h)
+        p = c.probe()
+        assert (at_end(p), len(ink(c.shot(), (0, 0, w, h - 120))) > 10) == (True, True)
+
+
+def test_a_taller_pane_scrolled_up_still_shows_the_chat(chat):
+    c = chat(session(long(), done()), size=(700, 500))
+    c.wheel(300, 200, 600)
+    c.wait(500)
+    c.resize(700, 1400)
+    assert len(ink(c.shot(), (0, 0, 700, 1280))) > 10
