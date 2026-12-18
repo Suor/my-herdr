@@ -111,3 +111,12 @@ def test_slash_suggestions_float_over_the_chat(chat):
     assert (round(after["h"]), round(after["y"])) == (round(before["h"]), round(before["y"]))
     # The list shows over the rows above the input.
     assert len([l for l in lines if l[1] > 250]) > 4
+
+
+def test_shift_insert_pastes_into_the_input(chat):
+    c = chat(session(user("hi"), say("pineapple"), done()))
+    top = ink(c.shot(), (0, 0, 700, 300))[-1]
+    c.click(top[0] + 10, (top[1] + top[3]) // 2, clicks=2)
+    assert c.clipboard == "pineapple"
+    c.keys("shift-insert")
+    assert c.probe()["input"] == "pineapple"
