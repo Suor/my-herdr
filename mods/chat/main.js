@@ -509,7 +509,7 @@ export default class Chat extends View {
     if (!BOUND) {
       BOUND = true;
       cx.bind_keys([{ keystroke: "tab", action: "chat_tab", context: "ChatView > Input" }]);
-      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
+      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // A narrower pane makes the rows taller: a chat on screen at the bottom follows within a frame.
     cx.timer.every(16, (cx) => {
@@ -1160,6 +1160,8 @@ export default class Chat extends View {
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
       .on_action("chat_escape", (_e, cx) => this.interrupt(cx)).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => this.complete(cx)).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      // The terminal's paste key, which dictation tools press: what it pastes is a message, not Claude's.
+      .on_action("chat_ctrl-shift-v", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) this.input.replace(text); })
       // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
       .on_action("chat_shift-enter", () => this.input.replace("\n")).on_action("chat_alt-enter", () => this.input.replace("\n"))
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.

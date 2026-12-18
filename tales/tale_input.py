@@ -120,3 +120,13 @@ def test_shift_insert_pastes_into_the_input(chat):
     assert c.clipboard == "pineapple"
     c.keys("shift-insert")
     assert c.probe()["input"] == "pineapple"
+
+
+def test_ctrl_shift_v_pastes_into_the_input_not_into_claude(chat):
+    # Voice input pastes with Ctrl+Shift+V.
+    c = chat(session(user("hi"), say("pineapple"), done()), terminal="t1")
+    top = ink(c.shot(), (0, 0, 700, 300))[-1]
+    c.click(top[0] + 10, (top[1] + top[3]) // 2, clicks=2)
+    c.ran.clear()
+    c.keys("ctrl-shift-v")
+    assert (c.probe()["input"], c.ran) == ("pineapple", [])
