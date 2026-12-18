@@ -1166,12 +1166,14 @@ export default class Chat extends View {
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.
       .when(!this.ask || this.typing(), (el) => el.child(h_flex().w_full().justify_center().px(24).pb(14).pt(6)
-        .child(v_flex().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
+        .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
-          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(h_flex().flex_wrap().gap_x(14).gap_y(2).text_size(13).text_color(t.dim)
-            .children(m.slice(0, 12).map((c, k) => div().when(k === 0, (d) => d.text_color(t.accent)).child(`/${c}`)))
-            .when(m.length > 12, (d) => d.child(`+${m.length - 12}`))) : el; })
+          // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.
+          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(v_flex().absolute().left(0).bottom("100%").mb(6).min_w(220).py(6).rounded(10)
+            .border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(14).text_color(t.dim)
+            .children(m.slice(0, 10).map((c, k) => div().px(12).py(2).when(k === 0, (d) => d.text_color(t.accent)).child(`/${c}`)))
+            .when(m.length > 10, (d) => d.child(div().px(12).py(2).child(`+${m.length - 10}`)))) : el; })
           .child(Textarea.new(this.input).w_full().text_size(15)
             .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text))))));
   }

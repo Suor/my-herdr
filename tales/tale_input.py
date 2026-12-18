@@ -95,9 +95,19 @@ def test_slash_suggestions_narrow_as_typed(chat):
     c = chat(TALK, size=(700, 500))
     c.type("/c")
     c.wait(300)
-    wide = c.shot().crop((0, 600, 1400, 1000)).tobytes()
+    wide = len(ink(c.shot(), (0, 0, 700, 430)))
     c.type("ompa")
     c.wait(300)
-    narrow = c.shot().crop((0, 600, 1400, 1000))
-    lines = ink(narrow.resize((700, 200)))
-    assert (narrow.tobytes() == wide, len(lines)) == (False, 2)
+    assert len(ink(c.shot(), (0, 0, 700, 430))) < wide
+
+
+def test_slash_suggestions_float_over_the_chat(chat):
+    c = chat(session(*[user(f"q {i}") + say(f"answer {i} " * 30) for i in range(10)], done()), size=(700, 600))
+    before = c.probe()["scroll"]
+    c.type("/c")
+    c.wait(300)
+    after = c.probe()["scroll"]
+    lines = ink(c.shot(), (0, 0, 700, 480))
+    assert (round(after["h"]), round(after["y"])) == (round(before["h"]), round(before["y"]))
+    # The list shows over the rows above the input.
+    assert len([l for l in lines if l[1] > 250]) > 4
