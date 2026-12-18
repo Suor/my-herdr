@@ -296,7 +296,7 @@ async function locate(machine, abs, cwd) {
   const rel = abs.startsWith(cwd + "/") ? abs.slice(cwd.length + 1) : null, paths = [abs];
   if (rel) for (let d = cwd; d.length > home().length && d.includes("/");) { d = d.slice(0, d.lastIndexOf("/")); paths.push(`${d}/${rel}`); }
   const r = await sh(machine, 'for p; do [ -e "$p" ] && { printf %s "$p"; exit; }; done', paths).catch(() => null);
-  return r?.stdout || abs;
+  return r?.stdout || null;
 }
 
 // `path:line` code spans become links; links with a non-web target point at files.
@@ -457,6 +457,15 @@ export default class Chat extends View {
     this.input = TextareaState.new({ placeholder: "Message Claude…" });
     this.input.set_auto_grow(1, 8);
     this.input.on("submit", (_e, cx) => this.send(cx));
+    // The thumbnails over the input follow its tokens: one deleted takes its image away.
+    this.input.on("change", (_e, cx) => {
+      const ids = this.input.tokens().map((s) => s.token.id).join();
+      if (ids !== this.tokenIds) { this.tokenIds = ids; cx.notify(); }
+    });
+    this.input.on("focus", () => { this.inputFocused = true; });
+    this.input.on("blur", () => { this.inputFocused = false; });
+    // Holds the whole chat: an edit's selection stays drawn while the keyboard is in the input.
+    this.focus = cx.focus_handle();
     // A pasted image is kept as a file; its token marks where in the text it goes.
     this.attached = [];
     this.input.on("paste_other", (_e, cx) => {
@@ -519,10 +528,12 @@ export default class Chat extends View {
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
       const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal) : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
-        // A new dialog takes the keyboard from an empty input; its end gives it back.
-        if (ask && !this.ask && focused()?.pane === pane && !this.input.value()) this.askFocus.focus();
-        if (!ask && this.askFocus.is_focused()) this.input.focus();
+        // A dialog takes the keyboard while the input is hidden; its end, or its "Type something" option, gives it back.
+        const mine = focused()?.pane === pane;
         this.ask = ask; cx.notify();
+        if (this.typing()) { if (mine) this.input.focus(); }
+        else if (ask && mine) this.askFocus.focus();
+        if (!ask && this.askFocus.is_focused()) this.input.focus();
       }
     });
     cx.spawn(async (cx) => {
@@ -530,6 +541,8 @@ export default class Chat extends View {
         // Herdr hands the keyboard over whenever this pane gets it.
         const c = await nextCommand();
         if (c === "focus") { this.refocus(); cx.notify(); }
+        // What a tale checks: the state behind what is on screen.
+        if (c === "probe") await writeFile(`${CACHE}/probe.json`, JSON.stringify(this.probe()));
         // Sent to every shown copy: the one in the focused pane goes back to the terminal.
         if (c === "leave" && focused()?.pane === props()?.pane) this.leave();
       }
@@ -616,12 +629,9 @@ export default class Chat extends View {
   // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
   // A transcript file shown with no terminal behind it, for looking at the chat headless.
   preview(path, cx) {
-    this.session = { path, cwd: props().cwd ?? home(), machine: null };
-    cx.spawn(async (cx) => {
-      for (const line of (await readFile(path, "utf8")).split("\n")) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
-      this.syncViews(cx);
-      cx.notify();
-    });
+    this.session = { path, cwd: props().cwd ?? home(), machine: null, size: 0 };
+    this.stick = true;
+    this.follow(this.session, cx);
   }
 
   async read(s, cx) {
@@ -662,10 +672,19 @@ export default class Chat extends View {
     return !this.rows.length || o.y + v.height >= c.height - 1;
   }
 
+  // Claude's dialog takes free text on its "Type something" option.
+  typing() { return /^type something/i.test(this.ask?.options[this.ask.current]?.label ?? ""); }
+
   send(cx) {
     const text = this.input.value().trim();
     const t = this.session?.terminal;
     if (!text || !t) return;
+    if (this.typing()) {
+      run("terminal.paste", { terminal: t, text });
+      run("terminal.send_key", { terminal: t, keys: "enter" });
+      this.input.set_value("");
+      return;
+    }
     const content = this.input.content();
     const images = content.tokens.flatMap(({ range, token }) => this.attached.filter((a) => a.id === token.id).map((a) => ({ range, a })));
     this.input.set_value("");
@@ -758,14 +777,10 @@ export default class Chat extends View {
     if (terminal) run("terminal.send_key", { terminal, keys });
   }
 
-  // Copies the input's selection; otherwise goes to Claude, where a second press soon after closes the session.
+  // Copies the input's selection, and never goes to Claude: someone copying a selection would interrupt it. Esc does.
   ctrlC(cx) {
     const { start, end } = this.input.selected_range();
-    if (start !== end) return cx.write_to_clipboard(this.input.value().slice(start, end));
-    this.key("ctrl-c");
-    this.exitHint = Date.now();
-    cx.notify();
-    cx.timer.after(1500, (cx) => { if (Date.now() - this.exitHint >= 1500) { this.exitHint = 0; cx.notify(); } });
+    if (start !== end) cx.write_to_clipboard(this.input.value().slice(start, end));
   }
 
   // Arrows rather than digits: they pick an option the same way in every Claude dialog.
@@ -799,7 +814,9 @@ export default class Chat extends View {
   async openLink(url) {
     if (!url.startsWith("file://")) return exec("xdg-open", [url]);
     const [, path, line] = decodeURI(url.slice(7)).match(/^(.*?)((?::\d+){0,2})$/), s = this.session;
-    exec(`${home()}/projects/bin/smart-subl`, [await locate(s?.machine, path, s?.cwd ?? home()) + line]);
+    const cwd = s?.cwd ?? home(), rel = path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path;
+    // Not found where Claude's folder says: smart-subl looks the name up in the project and its Sublime folders.
+    exec(`${home()}/projects/bin/smart-subl`, [(await locate(s?.machine, path, cwd) ?? rel) + line]);
   }
 
   // An image row's or a diagram's file in the app folder with its size, made once (async); null until ready.
@@ -837,11 +854,11 @@ export default class Chat extends View {
     const abs = absPath(path, this.session?.cwd ?? home());
     const name = `file-${hash(abs)}${abs.slice(abs.lastIndexOf("."))}`;
     return this.asset(name, async () => {
-      const r = await exec("cp", [await locate(null, abs, this.session?.cwd ?? home()), `${CACHE}/${name}`]);
+      const r = await exec("cp", [(await locate(null, abs, this.session?.cwd ?? home()) ?? abs), `${CACHE}/${name}`]);
       if (r.code !== 0) {
         // A session on another machine names files there.
         const m = this.session?.machine;
-        const got = m && await exec("hc", ["exec", "--on", m, "base64", "-w0", await locate(m, abs, this.session.cwd)]);
+        const got = m && await exec("hc", ["exec", "--on", m, "base64", "-w0", (await locate(m, abs, this.session.cwd) ?? abs)]);
         if (!got || got.code !== 0) throw new Error(r.stderr);
         await writeFile(`${CACHE}/${name}`, Buffer.from(got.stdout, "base64"));
       }
@@ -867,30 +884,60 @@ export default class Chat extends View {
     return TextView.markdown(id, linkFiles(md, this.session?.cwd ?? home())).selectable(true).text_size(15)
       .on_link_click((url) => this.openLink(url))
       // As in the terminal: a selection is copied as made, and the keyboard stays with the input.
-      .on_selection_change((sel, cx) => { if (sel) cx.write_to_clipboard(sel.text); this.refocus(); });
+      .on_selection_change((sel, cx) => { if (sel) { cx.write_to_clipboard(sel.text); for (const row of this.rows) this.unselect(row); } this.refocus(); });
   }
 
-  refocus() { this.inEdit = false; (this.ask ? this.askFocus : this.input).focus(); }
+  refocus() { (this.ask && !this.typing() ? this.askFocus : this.input).focus(); }
 
-  // Text selected in an edit goes to the clipboard as a message's does; the edit keeps the keyboard, or the selection would go with it.
+  probe() {
+    const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), stick: Boolean(this.stick),
+      scroll: { y: o, h: v, c }, rows: this.rows.length, first: this.first, pending: this.pending,
+      edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
+  }
+
+  // Text selected in an edit goes to the clipboard as a message's does, and only the newest selection stays.
   copyEdit(cx) {
+    let got = null;
     for (const row of this.rows) {
       const r = row.ed?.selected_range();
-      if (r && r.end > r.start) { cx.write_to_clipboard(row.ed.value().slice(r.start, r.end)); return this.inEdit = true; }
+      if (!r || r.end <= r.start) continue;
+      const k = `${r.start}:${r.end}`;
+      if (row.edSel !== k && !got) { got = row; row.edSel = k; cx.write_to_clipboard(row.ed.value().slice(r.start, r.end)); }
+      else this.unselect(row);
     }
-    return false;
   }
 
-  // Several images share a row at one height, wrapping when they don't fit.
-  // About three to a row of the 852px column, with room for rounding: the height fits three of their average shape.
+  unselect(row) {
+    const r = row.ed?.selected_range();
+    if (r && r.end > r.start) row.ed.set_selected_range({ start: r.end, end: r.end });
+    row.edSel = null;
+  }
+
+  // Three images to a row at one height, the rest wrapping; the layout sizes them, so a narrower pane redraws nothing.
+  // Every row has three slots and a spare, so the same gaps: rows share one height, and a lone image stays about
+  // 240px tall in the 852px column.
   pics(id, images, t) {
     const assets = images.map((p) => p.file ? this.imageFile(p.file) : this.imageData(p.row)).filter((a, k) => !(images[k].named && a === false));
     if (!assets.length) return div();
-    const avg = assets.reduce((s, a) => s + (a ? a.w / a.h : 4 / 3), 0) / assets.length;
-    const n = Math.min(3, assets.length);
-    const height = Math.min(240, (840 - 12 * (n - 1)) / (n * avg));
-    return h_flex().flex_wrap().gap(12).py(8).when(images[0].row?.user, (el) => el.justify_end())
-      .children(assets.map((a, k) => this.pic(`${id}-${k}`, a, t, height)));
+    const ratio = (a) => a ? a.w / a.h : 4 / 3, avg = assets.reduce((s, a) => s + ratio(a), 0) / assets.length, rows = [];
+    for (let i = 0; i < assets.length; i += 3) rows.push(assets.slice(i, i + 3));
+    const sum = (row) => row.reduce((s, a) => s + ratio(a), 0) + (3 - row.length) * avg, ROW = Math.max(3.5, ...rows.map(sum));
+    const slot = (grow) => div().flex_grow(grow).flex_basis(0);
+    return v_flex().w_full().gap(12).py(8).children(rows.map((row, r) => {
+      const pics = row.map((a, k) => this.thumb(`${id}-${r * 3 + k}`, a, t, ratio(a)));
+      const room = [...Array.from({ length: 3 - row.length }, () => slot(avg)), slot(ROW - sum(row))];
+      // The person's images keep to the right, as their message does.
+      return h_flex().w_full().gap(12).children(images[0].row?.user ? [...room, ...pics] : [...pics, ...room]);
+    }));
+  }
+
+  // Its share of the row's width, and the height that keeps its shape: a padding is a share of the width.
+  thumb(id, a, t, ratio) {
+    return div().id(id).flex_grow(ratio).flex_basis(0).relative().child(div().w_full().pb(`${100 / ratio}%`))
+      .child(a ? image(a.path).absolute().top(0).left(0).size_full()
+        : div().absolute().top(0).left(0).size_full().text_color(t.dim).child(a === false ? "[image unavailable]" : "…"))
+      .when(Boolean(a), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); }));
   }
 
   // A thumbnail; the click opens the chat's images over the whole window.
@@ -905,7 +952,8 @@ export default class Chat extends View {
   // As the input showed it: the images over the text, each named in it by a chip.
   bubble(id, text, t, pics = []) {
     const n = [...text.matchAll(CHIP)].map((m) => m[1]);
-    const md = text.replace(CHIP, (_m, k) => `\u2060Image ${k}\u2060`), view = this.markdown(id, md);
+    // No-break spaces pad the chip inside its highlight, as the input's token is padded.
+    const md = text.replace(CHIP, (_m, k) => `\u2060\u00a0Image ${k}\u00a0\u2060`), view = this.markdown(id, md);
     const shown = linkFiles(md, this.session?.cwd ?? home());
     for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
     return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")
@@ -921,7 +969,8 @@ export default class Chat extends View {
     if (row.ed) row.ed.set_value(text);
     else row.ed = EditorState.new({ language: fileLang(row.file), value: text, readonly: true, soft_wrap: true, fit_content: true,
       folding: false, indent_guides: false, font_family: settings().font_family ?? "JetBrains Mono", font_size: 13, syntax: herdr.codeColors(),
-      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, selection: CODE.selection, active_line: "#ffffff08" } });
+      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, selection: CODE.selection, active_line: CODE.bg } });
+    row.ed.set_selection_focus?.(this.focus);
     const fills = [];
     let at = 0;
     for (const l of shown) {
@@ -1047,7 +1096,7 @@ export default class Chat extends View {
     const empty = !this.session ? "No terminal here"
       : this.error ?? (!rows.length ? "…" : null);
     const anchor = this.restore ?? this.target;
-    return v_flex().id("chat").key_context("ChatView").size_full()
+    return v_flex().id("chat").key_context("ChatView").track_focus(this.focus).size_full()
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
@@ -1057,12 +1106,6 @@ export default class Chat extends View {
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.
       .on_key_down((e, cx) => {
         const m = e.modifiers;
-        if (this.inEdit && !m.control && !m.alt) {
-          this.refocus();
-          if (e.key_char >= " ") this.input.replace(e.key_char);
-          cx.notify();
-          return cx.stop_propagation();
-        }
         if (!m.control && !m.alt) return;
         this.key(e.keystroke);
         cx.stop_propagation();
@@ -1071,7 +1114,7 @@ export default class Chat extends View {
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
           .on_scroll_wheel((e) => { if (e.delta.y > 0) this.stick = false; })
-          .on_mouse_up("left", (_e, cx) => this.copyEdit(cx) || this.refocus())
+          .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
@@ -1082,19 +1125,23 @@ export default class Chat extends View {
             .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
               .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…")))))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
-      .when(Boolean(this.exitHint), (el) => el.child(h_flex().w_full().justify_center().px(24)
-        .child(div().w_full().max_w(900).text_size(13).text_color(t.dim).child("Press Ctrl-C again to close the session"))))
-      .child(h_flex().w_full().justify_center().px(24).pb(14).pt(6)
+      // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.
+      .when(!this.ask || this.typing(), (el) => el.child(h_flex().w_full().justify_center().px(24).pb(14).pt(6)
         .child(v_flex().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
-          .when(this.attached.length > 0, (el) => el.child(this.thumbs(t)))
+          // Only images still in the text: an empty row would still take the gap above the text.
+          .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
           .child(Textarea.new(this.input).w_full().text_size(15)
-            .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text)))));
+            .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text))))));
   }
 
   // Images still in the text, numbered as their tokens are.
-  thumbs(t) {
+  inText() {
     const ids = this.input.tokens().map((s) => s.token.id);
-    return h_flex().gap(8).children(this.attached.filter((a) => ids.includes(a.id)).map((a) =>
+    return this.attached.filter((a) => ids.includes(a.id));
+  }
+
+  thumbs(t) {
+    return h_flex().gap(8).children(this.inText().map((a) =>
       v_flex().gap(2).items_center().text_size(12).text_color(t.dim)
         .child(this.pic(`paste-${a.id}`, this.imageFile(a.file), t, 64)).child(`Image ${a.n}`)));
   }
