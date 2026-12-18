@@ -60,7 +60,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     takes the thumbnail away; sent, it shows without being fetched again. **[t]** for pasting and sending.
 27. Claude's dialogs (permissions, `/model` with Left/Right for effort) show as cards: Up/Down cycle, Enter picks;
     keys go to the dialog. **[t]**
-28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart.
+28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart, shown at once:
+    never empty for a moment after a switch back.
 41. The input box has the same padding above and below its text, with images over the text or without.
 29. Claude's draft comes into the input on switching to the chat, cursor included, and goes back on leaving; Claude's
     own prompt is never touched otherwise, and its faint hints never become text. **[t]**

@@ -742,17 +742,22 @@ export default class Chat extends View {
 
   // The draft moves between Claude's prompt and this input, cursor and all, so only one holds it.
   takeDraft(terminal, cx) {
-    const box = terminal && promptBox(terminal);
+    const box = terminal && promptBox(terminal), lent = this.lent;
+    this.lent = null;
+    // Emptied in the terminal: so is the input. Without a screen to read, the input stays as it was.
+    if (lent != null && box && !box.draft) { this.input.set_value(""); this.attached = []; cx.notify(); }
     if (!box?.draft) return;
     run("terminal.select", { terminal, at: "cursor" });
     cx.timer.after(50, (cx) => {
       const cell = terminals().find((t) => t.address === terminal)?.selection?.start;
       run("terminal.clear_selection", { terminal });
       const at = (cell && offsetAt(box, cell)) ?? box.draft.length;
-      // What was typed here meanwhile stays, after the draft.
-      const mine = this.input.value();
-      this.input.set_value(mine ? `${box.draft}\n${mine}` : box.draft);
-      this.input.set_selected_range({ start: at, end: at });
+      if (box.draft !== lent && box.draft !== this.input.value()) {
+        // What was typed here meanwhile stays, after the draft.
+        const mine = lent == null ? this.input.value() : "";
+        this.input.set_value(mine ? `${box.draft}\n${mine}` : box.draft);
+        this.input.set_selected_range({ start: at, end: at });
+      }
       const before = [...box.draft.slice(0, at)].length, after = [...box.draft.slice(at)].length;
       // Spare presses do nothing in an empty prompt; a row break guessed wrong is still one character.
       for (let i = 0; i < after + 2; i++) run("terminal.send_key", { terminal, keys: "delete" });
@@ -768,8 +773,8 @@ export default class Chat extends View {
       run("terminal.paste", { terminal, text });
       const after = [...text.slice(this.input.selected_range().end)].length;
       for (let i = 0; i < after; i++) run("terminal.send_key", { terminal, keys: "left" });
-      this.input.set_value("");
-      this.attached = [];
+      // Kept here too, so coming back shows it at once; Claude's copy is taken back then.
+      this.lent = text;
     }
     run("pane.view", { pane, mod: "chat" });
   }

@@ -53,3 +53,20 @@ def test_the_input_box_pads_its_text_evenly(chat):
     inside = px[mid, top + 6]
     text = [y for y in range(top + 4, bottom - 4) if any(sum(abs(a - b) for a, b in zip(px[x, y], inside)) > 120 for x in range(60, mid))]
     assert abs((text[0] - top) - (bottom - text[-1])) <= 2
+
+
+def test_the_input_keeps_its_text_through_terminal_and_back(chat):
+    pane = {"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "idle"}
+    c = chat(session(user("hi"), say("hello"), done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [pane])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.type("half a thought")
+    c.step("command", "leave")
+    seen = [c.probe()["input"]]
+    c.step("state", "panes", [{**pane, "view": None}])
+    c.wait(300)
+    seen.append(c.probe()["input"])
+    c.step("state", "panes", [pane])
+    for _ in range(5):
+        seen.append(c.probe()["input"])
+    assert seen == ["half a thought"] * 7
