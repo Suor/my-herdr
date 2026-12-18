@@ -4,7 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState } from "gpui-base";
 import * as herdr from "herdr";
 import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
-import { writeFile, mkdir, exists } from "fs/promises";
+import { writeFile, readFile, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 
@@ -472,7 +472,8 @@ export default class Chat extends View {
     if (checking()) return;
     cx.spawn(async (cx) => { await mkdir(CACHE, { recursive: true }).catch(() => {}); });
     const old = LAST.get(props()?.terminal);
-    if (old?.session?.path) this.takeOver(old, cx); else this.attach(props()?.terminal, cx);
+    if (props()?.transcript) this.preview(props().transcript, cx);
+    else if (old?.session?.path) this.takeOver(old, cx); else this.attach(props()?.terminal, cx);
     this.restoreDraft(props()?.terminal);
     // Claude's prompt is the person's while the pane shows the terminal: only a chat on screen takes its draft.
     if (panes().find((p) => p.pane === props()?.pane)?.view === "chat") this.takeDraft(props()?.terminal, cx);
@@ -613,6 +614,16 @@ export default class Chat extends View {
   }
 
   // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
+  // A transcript file shown with no terminal behind it, for looking at the chat headless.
+  preview(path, cx) {
+    this.session = { path, cwd: props().cwd ?? home(), machine: null };
+    cx.spawn(async (cx) => {
+      for (const line of (await readFile(path, "utf8")).split("\n")) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
+      this.syncViews(cx);
+      cx.notify();
+    });
+  }
+
   async read(s, cx) {
     const r = await transcript(s.machine, s.size ? ["rows", s.path, String(s.size)] : ["tail", s.path, "0", String(TAIL)], { timeout: 60000 });
     if (this.session !== s || r.code !== 0) return;
@@ -900,7 +911,8 @@ export default class Chat extends View {
     const shown = row.lines.filter((l) => !l.more), text = shown.map((l) => l.text).join("\n");
     if (row.ed) row.ed.set_value(text);
     else row.ed = EditorState.new({ language: fileLang(row.file), value: text, readonly: true, soft_wrap: true, fit_content: true,
-      folding: false, font_family: settings().font_family ?? "JetBrains Mono", font_size: 13, syntax: herdr.codeColors() });
+      folding: false, indent_guides: false, font_family: settings().font_family ?? "JetBrains Mono", font_size: 13, syntax: herdr.codeColors(),
+      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, active_line: CODE.bg } });
     const fills = [];
     let at = 0;
     for (const l of shown) {
@@ -908,7 +920,7 @@ export default class Chat extends View {
       for (const [w, on] of l.parts ?? []) { if (on) fills.push([i, i + w.length, diffColor(l.kind).word]); i += w.length; }
       at += l.text.length + 1;
     }
-    row.ed.decorate({ labels: shown.map((l) => l.n == null ? "" : `${l.n} ${l.kind.trim() || " "}`),
+    row.ed.decorate({ labels: shown.map((l) => l.n == null ? "" : ` ${l.n} ${l.kind.trim() || " "}`),
       lines: shown.flatMap((l, k) => l.kind === "+" || l.kind === "-" ? [[k, diffColor(l.kind).line]] : []), fills });
   }
 
