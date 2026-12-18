@@ -87,6 +87,9 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     on a dialog.
 40. No "Entity has been released" or other error banners, ever.
 
+43. While Claude waits on a dialog, the input is hidden and the keyboard is the dialog's: text typed then would
+    vanish. The input comes back with what it held. **[t]** (`mods/chat`)
+
 ## The image viewer (`mods/chat-image`)
 
 42. Over the whole app, the image fit to the window: Left/Right step through all the chat's images (not only the last
