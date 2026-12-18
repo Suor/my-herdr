@@ -21405,6 +21405,9 @@ declare module "gpui-base" {
      * Requests are consumed once, after layout; already visible children stay put.
      */
     scroll_to_item(index: number): void;
+    /** While on, every layout leaves the area at its end, in the same frame: content that grows or
+     * reflows never shows it short of the bottom. Turn it off when the person scrolls away. */
+    stick_to_bottom(on: boolean): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
@@ -21591,6 +21594,14 @@ declare module "gpui-base" {
     blur(): void;
     /** Wraps long lines instead of scrolling sideways, keeping the text and selection. */
     set_soft_wrap(wrap: boolean): void;
+    /** Keeps the selection drawn while the keyboard is anywhere inside `focus` (a `cx.focus_handle()` tracked by an ancestor), not only in this editor; `null` undoes it. */
+    set_selection_focus(focus: FocusHandle | null): void;
+    /**
+     * HERDR: lays marks over the text; a key left out keeps what it had. `labels` stand in for the
+     * line numbers, one per line (`null` brings the numbers back); `lines` paint a band across whole
+     * rows, `[row, color]` with zero-based rows; `fills` paint behind UTF-16 ranges, `[start, end, color]`.
+     */
+    decorate(look: { labels?: string[] | null; lines?: [number, Color][]; fills?: [number, number, Color][] }): void;
     /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }
@@ -21610,6 +21621,12 @@ declare module "gpui-base" {
       readonly?: boolean;
       /** Defaults to false. */
       soft_wrap?: boolean;
+      /** HERDR: as tall as its wrapped rows, so a scroll area around it scrolls it whole. Defaults to false. */
+      fit_content?: boolean;
+      /** HERDR: defaults to true. */
+      indent_guides?: boolean;
+      /** HERDR: the editor's own colors; unset ones follow the theme. `muted` is the line numbers'. */
+      colors?: { foreground?: string; background?: string; muted?: string; gutter?: string; selection?: string; active_line?: string };
       /** Spaces per indent and spacing of the indent guides, from 1 to 16 whole columns.
        * Defaults to 2. The text renderer chooses the displayed width of tab characters. */
       tab_size?: number;
@@ -22639,8 +22656,15 @@ declare module "herdr" {
    *  cells are omitted. Reads do not subscribe to output. */
   export function terminalRows(terminal: string, from: number, count: number): {
     total: number;
-    rows: { cells: { text: string; wide: boolean }[]; wrapped: boolean }[];
+    rows: { cells: { text: string; wide: boolean; faint: boolean }[]; wrapped: boolean }[];
   } | null;
+
+  /** Syntax colors of `code` in `lang` (a language name or file extension), as fenced code blocks get them:
+   *  [start, end, "#rrggbb"] in UTF-16 offsets. Empty for a language it doesn't know. */
+  export function highlight(code: string, lang: string): [number, number, string][];
+
+  /** The syntax colors `highlight` uses, by semantic name, for an `EditorState`'s `syntax`. */
+  export function codeColors(): Record<string, string>;
 
   /** Zero-based cells. Rows count from the oldest retained history through the active screen.
    *  Output preserves positions until history is pruned or the grid reflows. */
