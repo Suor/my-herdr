@@ -58,8 +58,9 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     Ctrl+Shift+V, which voice input presses, pastes there too, not into Claude.
 24. Shift+Enter and Alt+Enter break the line, shown at once. **[t]** for sending.
 25. Esc interrupts Claude, and the message Claude puts back in its prompt comes into the input, before what is
-    typed there, so the next one sent doesn't join it. **[t]** Ctrl-C only copies the input's selection and never goes to Claude: someone copying
-    a selection would interrupt it (may be reconsidered).
+    typed there, so the next one sent doesn't join it. **[t]** Ctrl-C copies the input's selection and never
+    interrupts. Ctrl-C twice, or Ctrl-D twice on an empty input, closes the session, and the pane shows the
+    terminal at once; the first press shows "Press Ctrl-C again to close the session" over the chat.
 26. A pasted image goes into the text where the cursor was, as a chip with its thumbnail above; deleting the chip
     takes the thumbnail away; sent, it shows without being fetched again. **[t]** for pasting and sending.
 27. Claude's dialogs (permissions, `/model` with Left/Right for effort, its questions) show as cards on their own

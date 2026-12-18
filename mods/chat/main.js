@@ -431,6 +431,8 @@ function savePos(path, { y, h, c, first }) {
 // What was typed, by terminal: a reload or restart makes a new copy that finds no old one to take it from.
 const claudeIn = (p) => p?.program?.key ? p.program.key === "claude" : p?.app === "claude-code";
 
+const QUIT_MS = 1500;
+
 // A slash command opening a message: Claude's own, a skill's or a custom one.
 const SLASH_RE = /^\/[\w:.-]+(?=\s|$)/;
 // Slash commands by agent: its own, then what a script run in the session's folder on its machine lists.
@@ -817,7 +819,7 @@ export default class Chat extends View {
   }
 
   key(keys) {
-    const terminal = this.session?.terminal;
+    const terminal = this.session?.terminal ?? props()?.terminal;
     if (terminal) run("terminal.send_key", { terminal, keys });
   }
 
@@ -837,8 +839,29 @@ export default class Chat extends View {
   // Copies the input's selection, and never goes to Claude: someone copying a selection would interrupt it. Esc does.
   ctrlC(cx) {
     const { start, end } = this.input.selected_range();
-    if (start !== end) cx.write_to_clipboard(this.input.value().slice(start, end));
+    if (start !== end) return cx.write_to_clipboard(this.input.value().slice(start, end));
+    // Twice closes the session, as in Claude's terminal; both go together, the first alone would only interrupt.
+    if (this.quitPress("Ctrl-C", cx)) { this.key("ctrl-c"); this.key("ctrl-c"); this.showTerminal(); }
   }
+
+  // Claude closes on an empty prompt; typing here, its prompt is empty but the person isn't done.
+  ctrlD(cx) {
+    if (this.input.value()) return;
+    this.key("ctrl-d");
+    if (this.quitPress("Ctrl-D", cx)) this.showTerminal();
+  }
+
+  // A second press of the same key soon after; the first shows the notice Claude's terminal does.
+  quitPress(name, cx) {
+    const now = Date.now(), again = this.quit?.name === name && now - this.quit.at < QUIT_MS;
+    this.quit = again ? null : { name, at: now };
+    cx.notify();
+    if (!again) cx.timer.after(QUIT_MS, (cx) => { if (this.quit && Date.now() - this.quit.at >= QUIT_MS) { this.quit = null; cx.notify(); } });
+    return again;
+  }
+
+  // Claude is on its way out: the terminal shows at once, not when Herdr notices. What is typed stays a draft.
+  showTerminal() { run("pane.view", { pane: props()?.pane, mod: "chat" }); }
 
   // Arrows rather than digits: they pick an option the same way in every Claude dialog.
   answer(i) {
@@ -1168,7 +1191,7 @@ export default class Chat extends View {
       .on_key_down((e, cx) => {
         const m = e.modifiers;
         if (!m.control && !m.alt) return;
-        this.key(e.keystroke);
+        if (e.keystroke === "ctrl-d") this.ctrlD(cx); else this.key(e.keystroke);
         cx.stop_propagation();
       }).bg(t.background).text_color(t.foreground)
       .child(empty
@@ -1191,6 +1214,8 @@ export default class Chat extends View {
         .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
+          .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
+            .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.
           .map((el) => { const m = this.slashMatches(); return m.length ? el.child(v_flex().absolute().left(0).bottom("100%").mb(6).min_w(220).py(6).rounded(10)
             .border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(14).text_color(t.dim)

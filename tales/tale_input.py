@@ -130,3 +130,38 @@ def test_ctrl_shift_v_pastes_into_the_input_not_into_claude(chat):
     c.ran.clear()
     c.keys("ctrl-shift-v")
     assert (c.probe()["input"], c.ran) == ("pineapple", [])
+
+
+PANE = {"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "program": {"key": "claude", "name": "Claude Code"}, "status": "idle"}
+
+
+def quitting(chat):
+    c = chat(TALK, pane="p1", terminal="t1")
+    c.step("state", "panes", [PANE])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.ran.clear()
+    return c
+
+
+def test_ctrl_d_twice_quits_claude_and_shows_the_terminal_at_once(chat):
+    c = quitting(chat)
+    c.keys("ctrl-d ctrl-d")
+    assert [r[0] for r in c.ran] == ["terminal.send_key", "terminal.send_key", "pane.view"]
+
+
+def test_ctrl_c_twice_quits_claude_and_shows_the_terminal_at_once(chat):
+    c = quitting(chat)
+    quiet = len(ink(c.shot(), (0, 0, 700, 820)))
+    h = c.probe()["scroll"]["h"]
+    c.keys("ctrl-c")
+    # The notice shows over the chat, which keeps its height.
+    assert (c.ran, len(ink(c.shot(), (0, 0, 700, 820))) > quiet, c.probe()["scroll"]["h"]) == ([], True, h)
+    c.keys("ctrl-c")
+    assert c.ran == [["terminal.send_key", {"terminal": "t1", "keys": "ctrl-c"}]] * 2 + [["pane.view", {"pane": "p1", "mod": "chat"}]]
+
+
+def test_ctrl_c_on_a_selection_only_copies(chat):
+    c = quitting(chat)
+    c.type("keep me")
+    c.keys("ctrl-a ctrl-c ctrl-c")
+    assert (c.ran, c.clipboard) == ([], "keep me")
