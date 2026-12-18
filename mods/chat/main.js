@@ -530,6 +530,12 @@ export default class Chat extends View {
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
         if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first });
       }
+      // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
+      const s = this.session;
+      if (s?.path && s.beat && Date.now() - s.beat > 150000) {
+        console.error(`chat: reading ${s.path} stalled since ${new Date(s.beat).toISOString()}, starting over`);
+        this.follow(s, cx);
+      }
       // Scrolled down to the very end, by wheel or drag: new rows follow again.
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
       if (!this.stick && !this.restore && !this.target && this.rows.length && o + v >= c - 1) this.stick = true;
@@ -634,15 +640,24 @@ export default class Chat extends View {
   // Reads the transcript as it grows.
   follow(mine, cx) {
     const terminal = mine.terminal, dir = mine.path.slice(0, mine.path.lastIndexOf("/"));
+    // One loop per session: a newer one, started by the watchdog, retires this.
+    const gen = mine.gen = (mine.gen ?? 0) + 1, live = () => this.session === mine && mine.gen === gen;
     cx.spawn(async (cx) => {
-      while (this.session === mine) {
-        this.watch = mine.machine ? remoteWatch(mine) : watchFolder(dir);
-        await this.read(mine, cx);
-        const changed = await this.watch;
-        // /clear starts a new jsonl in the same folder: look the session up again
-        if (this.session === mine && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
-          const again = await sessionOf(terminal).catch(() => null);
-          if (again && again.path !== mine.path && this.session === mine) { this.attach(null, cx); this.attach(terminal, cx); return; }
+      while (live()) {
+        mine.beat = Date.now();
+        try {
+          this.watch = mine.machine ? remoteWatch(mine) : watchFolder(dir);
+          await this.read(mine, cx);
+          const changed = await this.watch;
+          // /clear starts a new jsonl in the same folder: look the session up again
+          if (live() && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
+            const again = await sessionOf(terminal).catch(() => null);
+            if (again && again.path !== mine.path && live()) { this.attach(null, cx); this.attach(terminal, cx); return; }
+          }
+        } catch (e) {
+          // A failed read must not end the reading: it goes on, and the log tells why it stopped.
+          console.error(`chat: reading ${mine.path} failed: ${e?.stack ?? e}`);
+          await cx.sleep(1000);
         }
       }
     });
