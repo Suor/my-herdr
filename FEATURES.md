@@ -27,7 +27,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 9. The person's messages read as in ChatGPT: a bubble on the right; line breaks and `>` quotes as typed, also while
    the message is still queued.
 10. A message shows its pasted images as the input did: thumbnails above the text, and each `[Image N]` in it a chip
-    like the input's token: a rounded pill, padded the same on all sides.
+    like the input's token: a rounded pill, padded the same on all sides, never broken across lines.
 11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; images a tool read are not shown for it.
 12. Images in Claude's answer show after the paragraph naming them, small and in one row of same-height thumbnails
     (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw.
@@ -92,6 +92,10 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 43. While Claude waits on a dialog, the input is hidden and the keyboard is the dialog's: text typed then would
     vanish. Only on the dialog's "Type something…" option it shows, and Enter sends its text into that option. The
     input comes back with what it held. **[t]** (`mods/chat`)
+
+44. A slash command opening a message is a chip too, in the bubble and in the input. Typing `/` lists the agent's
+    commands (its own, skills, custom ones, the project's), narrowing as typed; Tab takes the first. Ready for other
+    agents than Claude (Codex) to bring their own list. (`mods/chat`)
 
 ## The image viewer (`mods/chat-image`)
 

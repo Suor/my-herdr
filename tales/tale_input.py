@@ -1,4 +1,5 @@
 """The input: ../FEATURES.md 24, 25, 28, 41."""
+from conftest import ink
 from records import *
 
 TALK = session(say("hello"), done())
@@ -70,3 +71,33 @@ def test_the_input_keeps_its_text_through_terminal_and_back(chat):
     for _ in range(5):
         seen.append(c.probe()["input"])
     assert seen == ["half a thought"] * 7
+
+
+def test_tab_completes_a_slash_command_as_a_chip(chat):
+    c = chat(TALK)
+    c.type("/compa")
+    c.keys("tab")
+    c.type("now")
+    p = c.probe()
+    assert (p["input"], p["tokens"]) == ("/compact now", ["/compact"])
+
+
+def test_a_typed_out_command_becomes_a_chip(chat):
+    c = chat(TALK)
+    c.type("/clear ")
+    c.wait(500)
+    c.type("x")
+    p = c.probe()
+    assert (p["input"], p["tokens"]) == ("/clear x", ["/clear"])
+
+
+def test_slash_suggestions_narrow_as_typed(chat):
+    c = chat(TALK, size=(700, 500))
+    c.type("/c")
+    c.wait(300)
+    wide = c.shot().crop((0, 600, 1400, 1000)).tobytes()
+    c.type("ompa")
+    c.wait(300)
+    narrow = c.shot().crop((0, 600, 1400, 1000))
+    lines = ink(narrow.resize((700, 200)))
+    assert (narrow.tobytes() == wide, len(lines)) == (False, 2)

@@ -429,6 +429,18 @@ function savePos(path, { y, h, c, first }) {
 }
 
 // What was typed, by terminal: a reload or restart makes a new copy that finds no old one to take it from.
+// A slash command opening a message: Claude's own, a skill's or a custom one.
+const SLASH_RE = /^\/[\w:.-]+(?=\s|$)/;
+// Slash commands by agent: its own, then what a script run in the session's folder on its machine lists.
+const SLASH = {
+  claude: {
+    builtin: "add-dir agents bashes clear compact config context cost doctor exit export fast help hooks ide init login logout mcp memory model output-style permissions plugin pr-comments release-notes resume review rewind security-review status statusline terminal-setup todos usage vim".split(" "),
+    script: `for d in "$HOME/.claude" "$1/.claude"; do
+  for f in "$d"/commands/*.md; do [ -f "$f" ] && basename "$f" .md; done
+  for f in "$d"/skills/*/SKILL.md; do [ -f "$f" ] || continue; grep -q '^user-invocable: *false' "$f" && continue; basename "$(dirname "$f")"; done
+done; true`,
+  },
+};
 const DRAFTS = "drafts";
 function draftsAll() { try { return JSON.parse(localStorage.getItem(DRAFTS) ?? "{}"); } catch { return {}; } }
 
@@ -461,6 +473,12 @@ export default class Chat extends View {
     this.input.on("change", (_e, cx) => {
       const ids = this.input.tokens().map((s) => s.token.id).join();
       if (ids !== this.tokenIds) { this.tokenIds = ids; cx.notify(); }
+      // A known command typed out to its space becomes a chip, as a completed one does.
+      const typed = this.input.value().match(/^\/([\w:.-]+)\s/)?.[1];
+      if (this.input.value().startsWith("/")) this.loadCommands(cx);
+      if (typed && !this.input.tokens().some((s) => s.range.start === 0) && this.commands().includes(typed)) this.chipCommand(typed);
+      // The suggestions follow every key while a command is typed, and go with the slash.
+      if (this.input.value().startsWith("/") || this.slashShown) { this.slashShown = this.input.value().startsWith("/"); cx.notify(); }
     });
     this.input.on("focus", () => { this.inputFocused = true; });
     this.input.on("blur", () => { this.inputFocused = false; });
@@ -488,6 +506,7 @@ export default class Chat extends View {
     if (panes().find((p) => p.pane === props()?.pane)?.view === "chat") this.takeDraft(props()?.terminal, cx);
     if (!BOUND) {
       BOUND = true;
+      cx.bind_keys([{ keystroke: "tab", action: "chat_tab", context: "ChatView > Input" }]);
       cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // A narrower pane makes the rows taller: a chat on screen at the bottom follows within a frame.
@@ -911,7 +930,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), stick: Boolean(this.stick),
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), stick: Boolean(this.stick),
       scroll: { y: o, h: v, c }, rows: this.rows.length, first: this.first, pending: this.pending,
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
@@ -973,7 +992,7 @@ export default class Chat extends View {
   bubble(id, text, t, pics = []) {
     const n = [...text.matchAll(CHIP)].map((m) => m[1]);
     // No-break spaces pad the chip inside its highlight, as the input's token is padded.
-    const md = text.replace(CHIP, (_m, k) => `\u2060\u00a0Image ${k}\u00a0\u2060`), view = this.markdown(id, md);
+    const md = text.replace(CHIP, (_m, k) => `\u2060\u00a0Image\u00a0${k}\u00a0\u2060`).replace(SLASH_RE, (m) => `\u2060\u00a0${m}\u00a0\u2060`), view = this.markdown(id, md);
     const shown = linkFiles(md, this.session?.cwd ?? home());
     for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
     return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")
@@ -1120,7 +1139,7 @@ export default class Chat extends View {
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
-      .on_action("chat_escape", (_e, cx) => this.interrupt(cx)).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_escape", (_e, cx) => this.interrupt(cx)).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => this.complete(cx)).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
       // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
       .on_action("chat_shift-enter", () => this.input.replace("\n")).on_action("chat_alt-enter", () => this.input.replace("\n"))
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.
@@ -1150,8 +1169,46 @@ export default class Chat extends View {
         .child(v_flex().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
+          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(h_flex().flex_wrap().gap_x(14).gap_y(2).text_size(13).text_color(t.dim)
+            .children(m.slice(0, 12).map((c, k) => div().when(k === 0, (d) => d.text_color(t.accent)).child(`/${c}`)))
+            .when(m.length > 12, (d) => d.child(`+${m.length - 12}`))) : el; })
           .child(Textarea.new(this.input).w_full().text_size(15)
             .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text))))));
+  }
+
+  cmdKey() { const s = this.session; return `${s?.machine ?? ""}:${s?.cwd ?? home()}`; }
+
+  // The agent's commands in this session's folder, loaded once per folder; its own alone until then.
+  commands() { return (this.cmds ??= new Map()).get(this.cmdKey()) ?? SLASH.claude.builtin; }
+
+  loadCommands(cx) {
+    const key = this.cmdKey(), s = this.session, src = SLASH.claude;
+    if ((this.cmds ??= new Map()).has(key)) return;
+    this.cmds.set(key, src.builtin);
+    sh(s?.machine, src.script, [s?.cwd ?? home()]).then((r) => {
+      this.cmds.set(key, [...new Set([...src.builtin, ...(r.stdout ?? "").split("\n").filter(Boolean)])].sort());
+      cx.notify();
+    }, () => {});
+  }
+
+  // What a "/name" being typed could be: the input holds only it, no chip yet.
+  slashMatches() {
+    const m = this.input.value().match(/^\/([\w:.-]*)$/);
+    if (!m || this.input.tokens().length) return [];
+    return [...this.commands()].sort().filter((c) => c.startsWith(m[1]));
+  }
+
+  chipCommand(name) {
+    const text = this.input.value(), end = text.match(/^\/[\w:.-]*/)[0].length, sel = this.input.selected_range();
+    const rest = text.slice(end).replace(/^\s?/, " "), shift = name.length + 1 - end + (text.slice(end).match(/^\s/) ? 0 : 1);
+    this.input.set_value({ text: `/${name}${rest}`, tokens: [{ range: { start: 0, end: name.length + 1 }, token: { id: "cmd", text: `/${name}`, label: `/${name}` } }] });
+    const at = Math.max(sel.end + shift, name.length + 2);
+    this.input.set_selected_range({ start: at, end: at });
+  }
+
+  complete(cx) {
+    const [first] = this.slashMatches();
+    if (first) { this.chipCommand(first); cx.notify(); }
   }
 
   // Images still in the text, numbered as their tokens are.

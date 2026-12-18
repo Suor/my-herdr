@@ -110,3 +110,34 @@ def test_a_chip_is_a_rounded_padded_pill(chat):
     # Padded: the chip's text keeps clear of its edges on both sides.
     text = [x for x in range(x0, x1) for y in range(y0, y1) if sum(px[x, y]) < sum(chip) - 150]
     assert (min(text) - x0 >= 8, x1 - max(text) >= 8) == (True, True)
+
+
+def test_a_slash_command_is_a_chip(chat):
+    c = chat(session(user("<command-message>commit</command-message>\n<command-name>/commit</command-name>\n<command-args>out thing</command-args>"), done()))
+    img = c.shot()
+    px = img.load()
+    page = px[4, 4]
+    found = [c for c in colors_of(img, (350, 0, 700, 100)) if c != page]
+    assert len(found) >= 2
+    bubble, chip = found[:2]
+    spots = [x for x in range(700, 1400) for y in range(0, 200) if px[x, y] == chip]
+    # Only the command: the chip ends before the bubble's text does.
+    text = [x for x in range(700, 1400) for y in range(0, 200) if sum(px[x, y]) < sum(bubble) - 150]
+    assert (max(spots) < max(text) - 60, min(spots) <= min(text)) == (True, True)
+
+
+def test_a_chip_never_wraps(chat):
+    # One of these ends its line inside the chip, unless the chip holds together.
+    c = chat(session(*[user("word " * 4 + "x" * n + " see [Image #1]") + say("ok") for n in range(30)], done()), size=(500, 3000))
+    img = c.shot()
+    px = img.load()
+    page = px[4, 4]
+    bubble, chip = [c for c in colors_of(img, (0, 0, 500, 2800)) if c != page][:2]
+    rows = sorted({y // 2 for x in range(0, 1000) for y in range(0, 6000) if px[x, y] == chip})
+    runs = [[rows[0]]]
+    for y in rows[1:]:
+        if y - runs[-1][-1] > 1: runs.append([])
+        runs[-1].append(y)
+    # Each chip is one line tall: a wrapped one would leave a second, lower run in the same bubble.
+    assert {len(r) < 30 for r in runs} == {True}
+    assert len(runs) > 20  # the earliest scroll out of the window
