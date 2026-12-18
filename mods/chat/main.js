@@ -1,7 +1,7 @@
 // A Claude Code pane drawn as a chat (`pane.view {mod: "chat"}`, props {pane, terminal}):
 // read from its jsonl transcript, typed into its terminal.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState } from "gpui-base";
 import * as herdr from "herdr";
 import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
 import { writeFile, mkdir, exists } from "fs/promises";
@@ -161,7 +161,7 @@ function editHead({ file, hunks, content, shell }, cwd) {
   return [shell ? `${shell} ${path}` : `Update(${path})`, null, n("+"), n("-")];
 }
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
-const withLines = (row, full) => Object.assign(row, { full, lines: colorize(editLines(row, full), fileLang(row.file)) });
+const withLines = (row, full) => Object.assign(row, { full, lines: editLines(row, full) });
 // How many lines an edit draws folded, without working them out: rows weigh this much whether drawn yet or opened.
 const folded = (row) => Object.assign(row, { size: row.content != null ? Math.min(row.content.split("\n").length, WROTE + 1)
   : Math.min(row.hunks.reduce((n, h) => n + 1 + h.lines.length, -1), DIFF + 1) });
@@ -183,32 +183,6 @@ function editLines({ hunks, content }, full) {
   }), DIFF);
 }
 // Each side of a diff takes its file's colors, context lines the new side's; a line splits where its color or a changed word does.
-function colorize(lines, lang) {
-  if (!lang || !herdr.highlight) return lines;
-  for (const side of ["-", "+"]) {
-    const own = lines.filter((l) => l.n != null && l.kind !== (side === "-" ? "+" : "-"));
-    const spans = herdr.highlight(own.map((l) => l.text).join("\n"), lang);
-    let at = 0, k = 0;
-    for (const l of own) {
-      const end = at + l.text.length;
-      if (l.kind === side || (side === "+" && l.kind === " ")) {
-        const color = new Array(l.text.length).fill(null), mark = new Array(l.text.length).fill(false);
-        while (k < spans.length && spans[k][1] <= at) k++;
-        for (let j = k; j < spans.length && spans[j][0] < end; j++) for (let i = Math.max(spans[j][0], at); i < Math.min(spans[j][1], end); i++) color[i - at] = spans[j][2];
-        let i = 0;
-        for (const [w, on] of l.parts ?? []) { mark.fill(on, i, i + w.length); i += w.length; }
-        l.segs = [];
-        for (let i = 0; i < l.text.length; i++) {
-          const last = l.segs[l.segs.length - 1];
-          if (last && last[1] === color[i] && last[2] === mark[i]) last[0] += l.text[i];
-          else l.segs.push([l.text[i], color[i], mark[i]]);
-        }
-      }
-      at = end + 1;
-    }
-  }
-  return lines;
-}
 // Code reads as in Claude's terminal, dark in either theme: its red and green lines, changed words a step brighter.
 const CODE = { bg: "#17191d", fg: "#f8f8f2", dim: "#7d828c" };
 const diffColor = (kind) => kind === "+" ? { line: "#022800", word: "#0f5a0a" } : { line: "#3d0100", word: "#7a1410" };
@@ -565,6 +539,8 @@ export default class Chat extends View {
   takeOver(old, cx) {
     old.watch?.cancel();
     for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached", "sent", "minH", "pinned"]) this[k] = old[k];
+    // Editors belong to the copy that made them.
+    for (const row of this.rows) row.ed = null;
     this.syncViews(cx);
     const typed = old.input.content();
     if (typed.text) this.input.set_value(typed);
@@ -918,24 +894,38 @@ export default class Chat extends View {
       .child(view));
   }
 
+  // An edit's lines go to a read-only editor: selectable and colored by the file's language.
+  // Made outside render, where retained state may be; a copy that takes over makes its own.
+  editorOf(row) {
+    const shown = row.lines.filter((l) => !l.more), text = shown.map((l) => l.text).join("\n");
+    if (row.ed) row.ed.set_value(text);
+    else row.ed = EditorState.new({ language: fileLang(row.file), value: text, readonly: true, soft_wrap: true, fit_content: true,
+      folding: false, font_family: settings().font_family ?? "JetBrains Mono", font_size: 13, syntax: herdr.codeColors() });
+    const fills = [];
+    let at = 0;
+    for (const l of shown) {
+      let i = at;
+      for (const [w, on] of l.parts ?? []) { if (on) fills.push([i, i + w.length, diffColor(l.kind).word]); i += w.length; }
+      at += l.text.length + 1;
+    }
+    row.ed.decorate({ labels: shown.map((l) => l.n == null ? "" : `${l.n} ${l.kind.trim() || " "}`),
+      lines: shown.flatMap((l, k) => l.kind === "+" || l.kind === "-" ? [[k, diffColor(l.kind).line]] : []), fills });
+  }
+
   edit(id, row, t) {
-    const [head, sum, add, del] = editHead(row, this.session?.cwd), lines = row.lines;
-    const gutter = String(Math.max(...lines.map((l) => l.n ?? 0))).length * 8 + 12;
+    const [head, sum, add, del] = editHead(row, this.session?.cwd), more = row.lines.find((l) => l.more);
     return v_flex().text_size(13)
       .child(h_flex().gap(8).child(head).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
         .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`))))
-      .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg).font_family(settings().font_family ?? "JetBrains Mono").children(lines.map((l) => l.kind === "…"
-        ? div().pl(gutter + 16).text_color(CODE.dim).child(l.text).when(Boolean(l.more), (e) => e.id(`${id}-more`).cursor_pointer().hover((s) => s.text_color(CODE.fg))
+      .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg)
+        .when(Boolean(row.ed), (e) => e.child(Editor.new(row.ed).bg(CODE.bg).text_color(CODE.fg).border_0()))
+        // A host before read-only editors could be laid over: plain lines.
+        .when(!row.ed, (e) => e.font_family(settings().font_family ?? "JetBrains Mono").children(row.lines.filter((l) => !l.more).map((l) =>
+          h_flex().when(l.kind === "+" || l.kind === "-", (e) => e.bg(diffColor(l.kind).line)).child(div().w(56).flex_none().pr(8).text_right().text_color(CODE.dim).child(l.n == null ? "" : `${l.n} ${l.kind.trim()}`)).child(div().flex_1().min_w(0).child(l.text)))))
+        .when(Boolean(more), (e) => e.child(div().id(`${id}-more`).pl(16).text_color(CODE.dim).cursor_pointer().hover((s) => s.text_color(CODE.fg))
+          .font_family(settings().font_family ?? "JetBrains Mono").child(more.text)
           // Opening it keeps the reader where they are rather than following the bottom.
-          .on_click((_e, cx) => { this.stick = false; withLines(row, !row.full); cx.notify(); }))
-        : h_flex().items_start().when(l.kind !== " ", (e) => e.bg(diffColor(l.kind).line))
-          .child(div().w(gutter).flex_none().pr(4).text_right().text_color(CODE.dim).child(String(l.n)))
-          .child(div().w(16).flex_none().child(l.kind.trim()))
-          .child(div().flex_1().min_w(0).child(l.segs
-            ? h_flex().flex_wrap().children(l.segs.map(([w, color, on]) => div().when(Boolean(color), (e) => e.text_color(color)).when(on, (e) => e.bg(diffColor(l.kind).word)).child(w)))
-            : l.parts
-            ? h_flex().flex_wrap().children(l.parts.map(([w, on]) => div().when(on, (e) => e.bg(diffColor(l.kind).word)).child(w)))
-            : l.text)))));
+          .on_click((_e, cx) => { this.stick = false; withLines(row, !row.full); if (row.ed) this.editorOf(row); cx.notify(); }))));
   }
 
   renderRow(row, i, t, images) {
@@ -987,12 +977,13 @@ export default class Chat extends View {
   syncViews(cx, changed = Infinity) {
     const first = this.firstDrawn(), head = (i) => !(this.rows[i]?.kind === "image" && this.rows[i - 1]?.kind === "image");
     while (changed > 0 && !head(changed)) changed--;
-    for (const [i, v] of this.views) if (i < first || i >= this.rows.length || !head(i)) { v.release(); this.views.delete(i); }
+    for (const [i, v] of this.views) if (i < first || i >= this.rows.length || !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
     for (let i = first; i < this.rows.length; i++) {
       if (!head(i)) continue;
       const v = this.views.get(i);
       // An edit's lines are worked out once it is drawn: most of a long session's never are.
       if (this.rows[i].kind === "edit" && !this.rows[i].lines) withLines(this.rows[i]);
+      if (this.rows[i].kind === "edit" && !this.rows[i].ed && herdr.codeColors) this.editorOf(this.rows[i]);
       if (!v) this.views.set(i, cx.new(Row, { chat: this, i }));
       else if (i >= changed) cx.notify(v);
     }
