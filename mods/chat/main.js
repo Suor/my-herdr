@@ -184,7 +184,7 @@ function editLines({ hunks, content }, full) {
 }
 // Each side of a diff takes its file's colors, context lines the new side's; a line splits where its color or a changed word does.
 // Code reads as in Claude's terminal, dark in either theme: its red and green lines, changed words a step brighter.
-const CODE = { bg: "#17191d", fg: "#f8f8f2", dim: "#7d828c" };
+const CODE = { bg: "#17191d", fg: "#f8f8f2", dim: "#7d828c", selection: "#3a5a8c" };
 const diffColor = (kind) => kind === "+" ? { line: "#022800", word: "#0f5a0a" } : { line: "#3d0100", word: "#7a1410" };
 const TOKEN = /\s+|\w+|[^\w\s]/gu;
 // Each side as [token, changed] by the longest common run of tokens; null for lines too unlike to mark word by word.
@@ -870,7 +870,16 @@ export default class Chat extends View {
       .on_selection_change((sel, cx) => { if (sel) cx.write_to_clipboard(sel.text); this.refocus(); });
   }
 
-  refocus() { (this.ask ? this.askFocus : this.input).focus(); }
+  refocus() { this.inEdit = false; (this.ask ? this.askFocus : this.input).focus(); }
+
+  // Text selected in an edit goes to the clipboard as a message's does; the edit keeps the keyboard, or the selection would go with it.
+  copyEdit(cx) {
+    for (const row of this.rows) {
+      const r = row.ed?.selected_range();
+      if (r && r.end > r.start) { cx.write_to_clipboard(row.ed.value().slice(r.start, r.end)); return this.inEdit = true; }
+    }
+    return false;
+  }
 
   // Several images share a row at one height, wrapping when they don't fit.
   // About three to a row of the 852px column, with room for rounding: the height fits three of their average shape.
@@ -912,7 +921,7 @@ export default class Chat extends View {
     if (row.ed) row.ed.set_value(text);
     else row.ed = EditorState.new({ language: fileLang(row.file), value: text, readonly: true, soft_wrap: true, fit_content: true,
       folding: false, indent_guides: false, font_family: settings().font_family ?? "JetBrains Mono", font_size: 13, syntax: herdr.codeColors(),
-      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, active_line: CODE.bg } });
+      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, selection: CODE.selection, active_line: "#ffffff08" } });
     const fills = [];
     let at = 0;
     for (const l of shown) {
@@ -1048,6 +1057,12 @@ export default class Chat extends View {
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.
       .on_key_down((e, cx) => {
         const m = e.modifiers;
+        if (this.inEdit && !m.control && !m.alt) {
+          this.refocus();
+          if (e.key_char >= " ") this.input.replace(e.key_char);
+          cx.notify();
+          return cx.stop_propagation();
+        }
         if (!m.control && !m.alt) return;
         this.key(e.keystroke);
         cx.stop_propagation();
@@ -1056,7 +1071,7 @@ export default class Chat extends View {
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
           .on_scroll_wheel((e) => { if (e.delta.y > 0) this.stick = false; })
-          .on_mouse_up("left", () => this.refocus())
+          .on_mouse_up("left", (_e, cx) => this.copyEdit(cx) || this.refocus())
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
