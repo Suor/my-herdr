@@ -21,7 +21,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 ## Showing the session (`mods/chat`)
 
 7. Claude's session as it is, with a normal font: markdown rendered, links work, file references open the file in
-   the editor (`path:line` spans, relative links, `.nut` and other files included).
+   the editor (`path:line` spans, relative links, `.nut` and other files included); a bare name or a path from some
+   folder of the project is found as smart-subl finds it, through the project's Sublime folders.
 8. Mermaid diagrams are drawn, with nothing to install.
 9. The person's messages read as in ChatGPT: a bubble on the right; line breaks and `>` quotes as typed, also while
    the message is still queued.
