@@ -1,0 +1,166 @@
+"""Tales drive a mod headless, as a person would, through herdr-app's `mods::shot` harness: see ../CLAUDE.md."""
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+HERDR = Path(os.environ.get("TALES_HERDR", "~/projects/herdr-app")).expanduser()
+MOD = Path(os.environ.get("TALES_MOD", Path(__file__).parent.parent / "mods/chat")).resolve()
+# The person's settings and themes, so it draws as their window does.
+LOOK = Path(os.environ.get("TALES_LOOK", "~/.config/herdr-app")).expanduser()
+CWD = "/home/someone/proj"
+
+
+@pytest.fixture(scope="session")
+def harness():
+    out = subprocess.run(["cargo", "test", "--release", "--bin", "herdr-app", "--no-run", "--message-format=json"],
+                         cwd=HERDR, capture_output=True, text=True, check=True).stdout
+    return next(m["executable"] for m in map(json.loads, out.splitlines())
+                if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "herdr-app")
+
+
+class Chat:
+    """One chat showing a transcript the tale writes. Coordinates are window pixels; shots are twice that."""
+
+    def __init__(self, harness, dir, records, size, props):
+        self.dir, self.n = dir, 0
+        self.home = dir / "home"
+        (self.home / "cache/chat").mkdir(parents=True)
+        for f in ["settings.json", "themes"]:
+            src = LOOK / f
+            if src.is_dir(): shutil.copytree(src, self.home / f)
+            elif src.exists(): shutil.copy(src, self.home / f)
+        # The mod finds its own files (mermaid.mjs) under the app's mods.
+        (self.home / "mods").mkdir()
+        (self.home / "mods/chat").symlink_to(MOD)
+        self.transcript = dir / "session.jsonl"
+        self.transcript.write_text("")
+        self.append(records)
+        props = {"transcript": str(self.transcript), "cwd": CWD, **props}
+        env = {**os.environ, "HERDR_APP_HOME": str(self.home), "HERDR_SHOT_MOD": str(MOD),
+               "HERDR_SHOT_PROPS": json.dumps(props), "HERDR_SHOT_SIZE": "%dx%d" % size}
+        self.p = subprocess.Popen([harness, "mods::shot::shot", "--exact", "--ignored", "--nocapture"], env=env, cwd=HERDR,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.wait(1500)
+        # Herdr hands the keyboard to the pane it shows.
+        self.step("command", "focus")
+        self.wait(100)
+
+    def step(self, *step):
+        self.p.stdin.write(json.dumps(step) + "\n")
+        self.p.stdin.flush()
+        for line in self.p.stdout:
+            if line.startswith("@@ "):
+                got = json.loads(line[3:])
+                self.clipboard = got["clipboard"]
+                return got
+        raise RuntimeError(f"harness quit at {step}")
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(10)
+
+    # Acting
+    def wait(self, ms=300): self.step("wait", ms)
+    def click(self, x, y, clicks=1): self.step("click", x, y, clicks); self.wait(100)
+    def drag(self, a, b): self.step("drag", *a, *b); self.wait(100)
+    def wheel(self, x, y, dy): self.step("wheel", x, y, dy); self.wait(100)
+    def keys(self, keys): self.step("keys", keys); self.wait(100)
+    def type(self, text): self.keys(" ".join("space" if c == " " else c for c in text))
+    def resize(self, w, h): self.step("resize", w, h); self.wait(300)
+    def restart(self): self.step("restart"); self.wait(1500); self.step("command", "focus"); self.wait(100)
+
+    def append(self, records):
+        with self.transcript.open("a") as f:
+            for r in records: f.write(json.dumps(r) + "\n")
+
+    # Looking
+    def shot(self):
+        self.n += 1
+        path = self.dir / f"shot-{self.n}.png"
+        self.step("shot", str(path))
+        return Image.open(path).convert("RGB")
+
+    def probe(self):
+        f = self.home / "cache/chat/probe.json"
+        f.unlink(missing_ok=True)
+        self.step("command", "probe")
+        for _ in range(100):
+            if f.exists() and f.stat().st_size:
+                return json.loads(f.read_text())
+            self.wait(16)
+        raise TimeoutError("the mod gave no probe")
+
+
+@pytest.fixture
+def chat(harness, tmp_path, request):
+    made = []
+
+    def make(records, size=(700, 900), **props):
+        c = Chat(harness, tmp_path / f"c{len(made)}", records, size, props)
+        made.append(c)
+        return c
+    yield make
+    for c in made: c.close()
+    # Shots stay for a failed tale, to look at.
+    if not getattr(request.node, "failed", False): shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    rep = yield
+    if rep.when == "call" and rep.failed: item.failed = True
+    return rep
+
+
+def hex(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def boxes(img, colors, share=0.3, tol=6):
+    """Window-pixel boxes (x0, y0, x1, y1) of row runs where `colors` cover `share` of the width."""
+    w, h = img.size
+    px = img.load()
+    near = lambda p: any(all(abs(a - b) <= tol for a, b in zip(p, c)) for c in colors)
+    out, start, xs = [], None, []
+    for y in range(h):
+        hit = [x for x in range(0, w, 4) if near(px[x, y])]
+        if len(hit) * 4 >= share * w:
+            if start is None: start, xs = y, []
+            xs += [hit[0], hit[-1]]
+        elif start is not None:
+            out.append((min(xs) // 2, start // 2, max(xs) // 2, y // 2)); start = None
+    if start is not None: out.append((min(xs) // 2, start // 2, max(xs) // 2, h // 2))
+    return [b for b in out if b[3] - b[1] >= 4]
+
+
+def count(img, color, box=None, tol=6):
+    """Pixels of `color` inside a window-pixel box."""
+    c = hex(color) if isinstance(color, str) else color
+    region = img.crop(tuple(v * 2 for v in box)) if box else img
+    return sum(1 for p in region.get_flattened_data() if all(abs(a - b) <= tol for a, b in zip(p, c)))
+
+
+def ink(img, box=None, min_dark=60):
+    """Window-pixel boxes of text lines: row runs with pixels far from the background, inside `box`."""
+    x0, y0, x1, y1 = [v * 2 for v in box] if box else (0, 0, *img.size)
+    px = img.load()
+    bg = px[x0 + 1, y0 + 1]
+    out, start, xs = [], None, []
+    for y in range(y0, y1):
+        hit = [x for x in range(x0, x1, 2) if sum(abs(a - b) for a, b in zip(px[x, y], bg)) > min_dark * 3]
+        if hit:
+            if start is None: start, xs = y, []
+            xs += [hit[0], hit[-1]]
+        elif start is not None:
+            out.append((min(xs) // 2, start // 2, max(xs) // 2 + 1, y // 2 + 1)); start = None
+    return out
+
+
+# An edit's block: its background and its red and green rows.
+CODE_BOXES = [hex(c) for c in ("#17191d", "#022800", "#3d0100")]

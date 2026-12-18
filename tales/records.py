@@ -1,0 +1,53 @@
+"""Claude Code transcript records, the few kinds the chat reads, for tales to write as a session would."""
+import itertools
+
+_ids = itertools.count(1)
+
+
+def user(text):
+    return [{"type": "user", "message": {"role": "user", "content": text}}]
+
+
+def say(text):
+    return [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}]
+
+
+def think(text):
+    return [{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": text}]}}]
+
+
+def tools(*names):
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"tu{next(_ids)}", "name": n, "input": {}} for n in names]}}]
+
+
+def edit(path, lines, old_start=1, new_start=None):
+    """`lines` as in a unified diff: " kept", "-removed", "+added"."""
+    tid = f"tu{next(_ids)}"
+    hunk = {"oldStart": old_start, "newStart": new_start or old_start, "lines": lines,
+            "oldLines": sum(l[0] in " -" for l in lines), "newLines": sum(l[0] in " +" for l in lines)}
+    return [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": "Edit", "input": {"file_path": path}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]},
+         "toolUseResult": {"filePath": path, "structuredPatch": [hunk], "type": "update"}},
+    ]
+
+
+def write(path, content):
+    tid = f"tu{next(_ids)}"
+    return [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": "Write", "input": {"file_path": path}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]},
+         "toolUseResult": {"filePath": path, "structuredPatch": [], "type": "create", "content": content}},
+    ]
+
+
+def bash(cmd, out):
+    return user(f"<bash-input>{cmd}</bash-input>") + user(f"<bash-stdout>{out}</bash-stdout><bash-stderr></bash-stderr>")
+
+
+def done():
+    return [{"type": "system", "subtype": "turn_duration"}]
+
+
+def session(*parts):
+    return [r for p in parts for r in p]

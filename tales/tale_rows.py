@@ -1,0 +1,112 @@
+"""Showing the session: ../FEATURES.md 8–16."""
+from PIL import Image
+
+from conftest import CODE_BOXES, boxes, count, ink
+from records import *
+
+
+def test_a_message_is_a_bubble_on_the_right_with_its_line_breaks(chat):
+    c = chat(session(user("first line\nsecond line"), done()))
+    img = c.shot()
+    lines = ink(img, (0, 0, 700, 300))
+    assert len(lines) == 2
+    assert [l[0] > 350 for l in lines] == [True, True]
+    c.click(lines[1][2] - 10, (lines[1][1] + lines[1][3]) // 2, clicks=2)
+    assert c.clipboard == "line"
+
+
+def test_a_quote_keeps_its_own_line(chat):
+    c = chat(session(user("> quoted words\nmy reply"), done()))
+    lines = ink(c.shot(), (0, 0, 700, 300))
+    assert len(lines) == 2
+
+
+def test_tool_calls_fold_into_one_line(chat):
+    c = chat(session(tools("Read"), tools("Grep", "Grep"), say("ok"), done()))
+    lines = ink(c.shot(), (0, 0, 700, 300))
+    assert len(lines) == 2
+
+
+def test_shell_output_is_a_colored_block(chat):
+    c = chat(session(bash("cat Makefile", "all: build\n\tcc -o app main.c\n"), done()))
+    img = c.shot()
+    [box] = boxes(img, [(0x17, 0x19, 0x1d)])
+    colors = {p for p in img.crop(tuple(v * 2 for v in box)).get_flattened_data()}
+    # Highlighted: more than its background and one text color, antialiasing aside.
+    assert len({p for p in colors if count(img, p, box, tol=0) > 30}) > 3
+
+
+def test_images_follow_their_paragraph_in_one_row(chat, tmp_path):
+    files = []
+    for k, color in enumerate(["#ff0000", "#00ff00", "#0000ff"]):
+        f = tmp_path / f"shot{k}.png"
+        Image.new("RGB", (400, 300), color).save(f)
+        files.append(f)
+    c = chat(session(say("Before the images.\n\n" + " ".join(f"![]({f})" for f in files) + "\n\nAfter them."), done()))
+    c.wait(1500)
+    img = c.shot()
+    found = [boxes(img, [hex], share=0.05, tol=10) for hex in [(255, 0, 0), (0, 255, 0), (0, 0, 255)]]
+    assert [len(f) for f in found] == [1, 1, 1]
+    tops = {f[0][1] for f in found}
+    heights = {f[0][3] - f[0][1] for f in found}
+    assert len(tops) == 1 and len(heights) == 1
+    # After the paragraph naming them, before the next.
+    lines = ink(img, (0, 0, 60, 900))
+    assert lines[0][3] < found[0][0][1]
+    # A narrower pane: still one row, smaller, with no redraw of the row asked for.
+    c.resize(450, 900)
+    img = c.shot()
+    narrow = [boxes(img, [hex], share=0.05, tol=10) for hex in [(255, 0, 0), (0, 255, 0), (0, 0, 255)]]
+    assert len({f[0][1] for f in narrow}) == 1
+    assert narrow[0][0][3] - narrow[0][0][1] < found[0][0][3] - found[0][0][1]
+
+
+def test_a_fourth_image_wraps(chat, tmp_path):
+    files = []
+    for k in range(4):
+        f = tmp_path / f"s{k}.png"
+        Image.new("RGB", (400, 300), "#ff00ff").save(f)
+        files.append(f)
+    c = chat(session(say(" ".join(f"![]({f})" for f in files)), done()))
+    c.wait(1500)
+    rows = boxes(c.shot(), [(255, 0, 255)], share=0.05, tol=10)
+    assert len(rows) == 2
+    assert rows[0][3] - rows[0][1] == rows[1][3] - rows[1][1]
+
+
+def test_mermaid_is_drawn(chat):
+    c = chat(session(say("```mermaid\ngraph TD\n  Start --> Finish\n```"), done()))
+    c.wait(4000)
+    img = c.shot()
+    # A diagram, not the code: no dark code block.
+    assert boxes(img, CODE_BOXES) == []
+    assert len(ink(img, (0, 0, 700, 600))) >= 2
+
+
+def test_every_edit_of_the_main_session_shows(chat):
+    edits = [edit(f"/home/someone/proj/f{k}.py", [f"-a{k}", f"+b{k}"]) for k in range(5)]
+    c = chat(session(*edits, done()), size=(700, 1400))
+    assert len(boxes(c.shot(), CODE_BOXES)) == 5
+
+
+def colors_of(img, box):
+    """Colors in a window-pixel box, most common first."""
+    from collections import Counter
+    return [c for c, _ in Counter(img.crop(tuple(v * 2 for v in box)).get_flattened_data()).most_common()]
+
+
+def test_a_chip_is_a_rounded_padded_pill(chat):
+    c = chat(session(user("see [Image #1] here"), done()))
+    img = c.shot()
+    px = img.load()
+    page = px[4, 4]
+    # Past the page, the bubble's own color is the commonest there, the chip's next.
+    bubble, chip = [c for c in colors_of(img, (350, 0, 700, 100)) if c != page][:2]
+    spots = [(x, y) for x in range(700, 1400) for y in range(0, 200) if px[x, y] == chip]
+    x0, x1 = min(x for x, _ in spots), max(x for x, _ in spots)
+    y0, y1 = min(y for _, y in spots), max(y for _, y in spots)
+    # Rounded: its corners are the bubble's color.
+    assert [px[x0, y0], px[x1, y0], px[x0, y1], px[x1, y1]] == [bubble] * 4
+    # Padded: the chip's text keeps clear of its edges on both sides.
+    text = [x for x in range(x0, x1) for y in range(y0, y1) if sum(px[x, y]) < sum(chip) - 150]
+    assert (min(text) - x0 >= 8, x1 - max(text) >= 8) == (True, True)

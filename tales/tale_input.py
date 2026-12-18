@@ -1,0 +1,55 @@
+"""The input: ../FEATURES.md 24, 25, 28, 41."""
+from records import *
+
+TALK = session(say("hello"), done())
+
+
+def test_shift_and_alt_enter_break_the_line(chat):
+    c = chat(TALK)
+    c.type("a")
+    c.keys("shift-enter")
+    c.type("b")
+    c.keys("alt-enter")
+    c.type("c")
+    assert c.probe()["input"] == "a\nb\nc"
+
+
+def test_ctrl_c_copies_the_input_selection(chat):
+    c = chat(TALK)
+    c.type("hello world")
+    c.keys("shift-left shift-left shift-left shift-left shift-left")
+    c.keys("ctrl-c")
+    assert c.clipboard == "world"
+
+
+def test_ctrl_c_with_nothing_selected_does_nothing(chat):
+    c = chat(TALK)
+    c.type("kept")
+    c.keys("ctrl-c")
+    p = c.probe()
+    assert (p["input"], c.clipboard) == ("kept", None)
+
+
+def test_the_draft_and_its_cursor_survive_a_restart(chat):
+    c = chat(TALK, terminal="t1")
+    c.type("my draft")
+    c.keys("left left")
+    c.wait(300)  # saved on the chat's tick
+    c.restart()
+    p = c.probe()
+    assert (p["input"], p["sel"]) == ("my draft", {"start": 6, "end": 6})
+
+
+def test_the_input_box_pads_its_text_evenly(chat):
+    c = chat(TALK)
+    img = c.shot()
+    w, h = img.size
+    px = img.load()
+    # The box's border: the rows near the bottom whose middle pixel differs from the page.
+    page = px[4, h - 4]
+    mid = w // 2
+    rows = [y for y in range(h - 300, h) if px[mid, y] != page]
+    top, bottom = rows[0], rows[-1]
+    inside = px[mid, top + 6]
+    text = [y for y in range(top + 4, bottom - 4) if any(sum(abs(a - b) for a, b in zip(px[x, y], inside)) > 120 for x in range(60, mid))]
+    assert abs((text[0] - top) - (bottom - text[-1])) <= 2
