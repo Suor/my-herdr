@@ -466,6 +466,10 @@ class Row extends View {
 }
 
 export default class Chat extends View {
+  // Following the bottom is the scroll area's own job: it lands there in the frame the rows grow or reflow.
+  get stick() { return this._stick; }
+  set stick(on) { this._stick = on; this.scroll?.stick_to_bottom?.(on); }
+
   init(_props, cx) {
     this.views = new Map(); // first row index of a drawn item → its Row
     this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
