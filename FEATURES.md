@@ -43,7 +43,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 17. As in Claude's terminal: header `Update(path) +N -M`, `Write(path)` and its line count, files a shell command
     changed; file line numbers; red and green lines in the terminal's dark colors, changed words a step brighter.
 18. Code is always on a dark block, in either theme, using the whole width; syntax-colored by the file, or by a guess
-    when a block names no language and reads as code; a selection on it keeps the text readable.
+    when a block names no language, or one with no grammar here (squirrel), and reads as code; a selection on it
+    keeps the text readable.
 19. Long lines wrap; the block is as tall as its lines and never scrolls inside: the wheel over it scrolls the chat.
 20. Folded as the terminal does; the `… +N lines` line opens the rest, highlighted too, without a flicker, and a
     second click folds it back, the reader staying where they were.

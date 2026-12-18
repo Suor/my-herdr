@@ -163,3 +163,11 @@ def test_a_selection_on_a_code_block_keeps_it_dark(chat):
     c.drag((x0 + 60, y0 + 30), (x1 - 40, y1 - 20))
     # Light text keeps reading on a selection: the block doesn't turn light under it.
     assert (c.clipboard[:4], light(c.shot()) < light(before) * 1.5) == ("mode", True)
+
+
+def test_a_code_block_in_a_language_without_a_grammar_is_colored(chat):
+    c = chat(session(user("hi"), say('An example:\n\n```squirrel\nlocal rosetta = {\n    mod = {id = "mod_swifter", version = "1.3.2"}\n};\n::Rosetta.add(rosetta, pairs);  // the pairs\n```\n'), done()))
+    img = c.shot()
+    x0, y0, x1, y1 = boxes(img, CODE_BOXES)[0]
+    hues = {p for p in img.crop((x0 * 2, y0 * 2, x1 * 2, y1 * 2)).get_flattened_data() if max(p[:3]) - min(p[:3]) > 30}
+    assert len(hues) > 20
