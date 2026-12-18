@@ -1,0 +1,92 @@
+# Requirements: Claude's pane as a chat
+
+
+Collected from the user's own words across the sessions that built it (Dec 6–18, 2026), the later word winning
+where they changed their mind; `plan/user-requests.md` keeps the earliest verbatim. The goal: work in the chat
+mostly, the terminal as a backup; **as good as the terminal everywhere, better where a GUI can be (images, prose)**.
+Tales in `tales/` check what can run headless; **[t]** needs a real terminal and herdr behind it.
+Each section names where it lives: herdr-app itself, or a mod in `mods/`. Numbers stay as first given, for tales to cite.
+
+## A chat is a way to see a pane (herdr-app, `mods/chat-pane`)
+
+1. A pane is shown as its terminal or as a chat; nothing else changes. No extra panes, no stack: splits, tabs,
+   workspaces and moves work as for any pane, each pane independently. **[t]**
+2. Ctrl-Shift-Space switches the focused pane between the two. New panes and tabs open as terminals. **[t]**
+3. Only a pane running Claude can be a chat; when Claude exits, the pane goes back to the terminal. **[t]**
+4. The pane's header shows `<session title> - claude`, then the folder and the branch, and the chat/terminal state
+   on the right, dropped when there is no room for it. **[t]**
+5. Keys the chat doesn't use itself go to Herdr as in a terminal pane (Alt+Shift+Up/Down, Alt+1…). **[t]**
+6. The view a pane was in is remembered.
+
+## Showing the session (`mods/chat`)
+
+7. Claude's session as it is, with a normal font: markdown rendered, links work, file references open the file in
+   the editor (`path:line` spans, relative links, `.nut` and other files included).
+8. Mermaid diagrams are drawn, with nothing to install.
+9. The person's messages read as in ChatGPT: a bubble on the right; line breaks and `>` quotes as typed, also while
+   the message is still queued.
+10. A message shows its pasted images as the input did: thumbnails above the text, and each `[Image N]` in it a chip
+    like the input's token: a rounded pill, padded the same on all sides.
+11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; images a tool read are not shown for it.
+12. Images in Claude's answer show after the paragraph naming them, small and in one row of same-height thumbnails
+    (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw.
+13. A click on an image opens it in the viewer (below); closing it leaves the chat where it was.
+14. `!cmd` shows as the person's message and its output as a block, syntax-colored when the command tells the
+    format (`cat Makefile`, a `#!` line, `git diff`).
+15. A message sent from the chat shows at once, dimmed, where Claude will take it in (the terminal's order), until
+    it lands; `Working…` shows while Claude works, also after a switch.
+16. Messages Claude's background agents exchange are not shown; every edit of the main session is.
+
+## Edits (`mods/chat`, herdr-app's editor)
+
+17. As in Claude's terminal: header `Update(path) +N -M`, `Write(path)` and its line count, files a shell command
+    changed; file line numbers; red and green lines in the terminal's dark colors, changed words a step brighter.
+18. Code is always on a dark block, in either theme, using the whole width; syntax-colored by the file.
+19. Long lines wrap; the block is as tall as its lines and never scrolls inside: the wheel over it scrolls the chat.
+20. Folded as the terminal does; the `… +N lines` line opens the rest, highlighted too, without a flicker, and a
+    second click folds it back, the reader staying where they were.
+21. Edit text is selectable like any text (it is an editor's text, with its colors), and never looks worse for it.
+
+## Selection and keyboard (`mods/chat`)
+
+22. As in the terminal: anything selected goes to the clipboard as it is made, in prose and in edits alike.
+23. The input keeps the keyboard through any selection or click, so typing, Ctrl-V and Ctrl-C work right after.
+24. Shift+Enter and Alt+Enter break the line, shown at once. **[t]** for sending.
+25. Esc interrupts Claude. **[t]** Ctrl-C only copies the input's selection and never goes to Claude: someone copying
+    a selection would interrupt it (may be reconsidered).
+26. A pasted image goes into the text where the cursor was, as a chip with its thumbnail above; deleting the chip
+    takes the thumbnail away; sent, it shows without being fetched again. **[t]** for pasting and sending.
+27. Claude's dialogs (permissions, `/model` with Left/Right for effort) show as cards: Up/Down cycle, Enter picks;
+    keys go to the dialog. **[t]**
+28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart.
+41. The input box has the same padding above and below its text, with images over the text or without.
+29. Claude's draft comes into the input on switching to the chat, cursor included, and goes back on leaving; Claude's
+    own prompt is never touched otherwise, and its faint hints never become text. **[t]**
+
+## Scrolling and showing again (`mods/chat`, herdr-app)
+
+30. Opens at the end of the chat, at once. A chat at the end follows new rows; scrolled up, it stays.
+31. Touchpad scrolling has momentum that a tap stops, as in a browser.
+32. PgUp, PgDn and Ctrl-End (as in Claude) page and go to the end.
+33. A chat never jumps or reflows visibly and keeps its place: switching to the terminal and back, to another tab
+    or workspace and back, closing the image viewer, a mod reload, new rows, paging. Showing it again is as
+    instant as the terminal. **[t]** for switches.
+34. Zooming the window or narrowing the pane reflows without lag; a chat at the end stays at the end in the same
+    frame; bubbles take the new width both ways.
+35. The place is remembered from both the top and the bottom across restarts, so the height is known up front and
+    the chat fills in from the end without flicker.
+
+## Reading and speed (`mods/chat`)
+
+36. The transcript is watched, not polled; a session on another machine (`hc` on p1) works the same way. **[t]**
+37. Follows `/clear`, a resumed session and a restarted Claude. **[t]**
+38. A new session, or a failure, never blinks: what is on screen stays until there is something new.
+39. Typing stays instant: nothing heavy runs on the main thread, only new rows are drawn, rows above never redraw,
+    and only what can be on screen is drawn; Claude's screen is read only while the chat is shown and Claude waits
+    on a dialog.
+40. No "Entity has been released" or other error banners, ever.
+
+## The image viewer (`mods/chat-image`)
+
+42. Over the whole app, the image fit to the window: Left/Right step through all the chat's images (not only the last
+    answer's), +/- and a pinch or Ctrl+scroll zoom around the pointer, which stays where it points.
