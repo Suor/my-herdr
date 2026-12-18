@@ -141,3 +141,25 @@ def test_a_chip_never_wraps(chat):
     # Each chip is one line tall: a wrapped one would leave a second, lower run in the same bubble.
     assert {len(r) < 30 for r in runs} == {True}
     assert len(runs) > 20  # the earliest scroll out of the window
+
+
+CODE = 'One pair:\n\n```\n{\n    mode = "pattern"\n    en = "To Goal: <rest>"\n    ru = "Цель: <rest>"\n}\n```\n\nThat is all.'
+
+
+def test_an_unlabeled_code_block_is_colored_when_it_reads_as_code(chat):
+    c = chat(session(user("hi"), say(CODE), done()))
+    img = c.shot()
+    x0, y0, x1, y1 = boxes(img, CODE_BOXES)[0]
+    # Text and strings in different colors: more than the background and one ink.
+    hues = {p for p in img.crop((x0 * 2, y0 * 2, x1 * 2, y1 * 2)).get_flattened_data() if max(p[:3]) - min(p[:3]) > 30}
+    assert len(hues) > 20
+
+
+def test_a_selection_on_a_code_block_keeps_it_dark(chat):
+    c = chat(session(user("hi"), say(CODE), done()))
+    before = c.shot()
+    x0, y0, x1, y1 = box = boxes(before, CODE_BOXES)[0]
+    light = lambda img: sum(1 for p in img.crop(tuple(v * 2 for v in box)).get_flattened_data() if sum(p[:3]) > 3 * 170)
+    c.drag((x0 + 60, y0 + 30), (x1 - 40, y1 - 20))
+    # Light text keeps reading on a selection: the block doesn't turn light under it.
+    assert (c.clipboard[:4], light(c.shot()) < light(before) * 1.5) == ("mode", True)

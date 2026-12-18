@@ -28,6 +28,7 @@ class Chat:
     """One chat showing a transcript the tale writes. Coordinates are window pixels; shots are twice that."""
 
     def __init__(self, harness, dir, records, size, props):
+        self.ran = []  # [command, args] the mod ran, in order
         self.dir, self.n = dir, 0
         self.home = dir / "home"
         (self.home / "cache/chat").mkdir(parents=True)
@@ -58,6 +59,7 @@ class Chat:
             if line.startswith("@@ "):
                 got = json.loads(line[3:])
                 self.clipboard = got["clipboard"]
+                self.ran += got.get("ran", [])
                 return got
         raise RuntimeError(f"harness quit at {step}")
 

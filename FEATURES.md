@@ -12,7 +12,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 1. A pane is shown as its terminal or as a chat; nothing else changes. No extra panes, no stack: splits, tabs,
    workspaces and moves work as for any pane, each pane independently. **[t]**
 2. Ctrl-Shift-Space switches the focused pane between the two. New panes and tabs open as terminals. **[t]**
-3. Only a pane running Claude can be a chat; when Claude exits, the pane goes back to the terminal. **[t]**
+3. Only a pane running Claude can be a chat; when Claude exits (two Ctrl-D too), the pane goes back to the terminal.
 4. The pane's header shows `<session title> - claude`, then the folder and the branch, and the chat/terminal state
    on the right, dropped when there is no room for it. **[t]**
 5. Keys the chat doesn't use itself go to Herdr as in a terminal pane (Alt+Shift+Up/Down, Alt+1…). **[t]**
@@ -42,7 +42,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 
 17. As in Claude's terminal: header `Update(path) +N -M`, `Write(path)` and its line count, files a shell command
     changed; file line numbers; red and green lines in the terminal's dark colors, changed words a step brighter.
-18. Code is always on a dark block, in either theme, using the whole width; syntax-colored by the file.
+18. Code is always on a dark block, in either theme, using the whole width; syntax-colored by the file, or by a guess
+    when a block names no language and reads as code; a selection on it keeps the text readable.
 19. Long lines wrap; the block is as tall as its lines and never scrolls inside: the wheel over it scrolls the chat.
 20. Folded as the terminal does; the `… +N lines` line opens the rest, highlighted too, without a flicker, and a
     second click folds it back, the reader staying where they were.
@@ -59,8 +60,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     a selection would interrupt it (may be reconsidered).
 26. A pasted image goes into the text where the cursor was, as a chip with its thumbnail above; deleting the chip
     takes the thumbnail away; sent, it shows without being fetched again. **[t]** for pasting and sending.
-27. Claude's dialogs (permissions, `/model` with Left/Right for effort) show as cards: Up/Down cycle, Enter picks;
-    keys go to the dialog. **[t]**
+27. Claude's dialogs (permissions, `/model` with Left/Right for effort, its questions) show as cards on their own
+    tinted panel, the question standing out from the chat: Up/Down cycle, Enter picks; keys go to the dialog.
 28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart, shown at once:
     never empty for a moment after a switch back.
 41. The input box has the same padding above and below its text, with images over the text or without.

@@ -429,6 +429,8 @@ function savePos(path, { y, h, c, first }) {
 }
 
 // What was typed, by terminal: a reload or restart makes a new copy that finds no old one to take it from.
+const claudeIn = (p) => p?.program?.key ? p.program.key === "claude" : p?.app === "claude-code";
+
 // A slash command opening a message: Claude's own, a skill's or a custom one.
 const SLASH_RE = /^\/[\w:.-]+(?=\s|$)/;
 // Slash commands by agent: its own, then what a script run in the session's folder on its machine lists.
@@ -541,7 +543,8 @@ export default class Chat extends View {
       this.viewed = viewed;
       this.onScreen = viewed && this.shown();
       // Claude gone for a second after being there: the pane is a terminal again.
-      if (p?.app === "claude-code") this.away = 0;
+      // The program, not the app: Herdr keeps the app it last heard of after Claude quits.
+      if (claudeIn(p)) this.away = 0;
       else if (viewed && this.away != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
@@ -834,20 +837,22 @@ export default class Chat extends View {
     const ask = this.ask;
     // Keys go to Claude's dialog itself (←/→ change effort in /model, letters are shortcuts); the screen shows the result.
     const KEYS = ["up", "down", "left", "right", "enter", "escape", "tab"];
-    return v_flex().id("ask").track_focus(this.askFocus).w_full().max_w(900).mx_auto().px(24).pb(6).gap(6)
+    // Its own tinted panel, the question in bold: it waits on the person and must not read as one more paragraph.
+    return div().w_full().max_w(900).mx_auto().px(24).pb(6).child(v_flex().id("ask").track_focus(this.askFocus).w_full().p(14).gap(6)
+      .rounded(14).border_1().border_color(t.accent + "80").bg(t.accent + "14")
       .on_key_down((e, cx) => {
         const m = e.modifiers;
         if (!KEYS.includes(e.key) && !(e.key_char && !m.control && !m.alt && !m.platform)) return;
         run("terminal.send_key", { terminal: props()?.terminal, keys: e.keystroke });
         cx.stop_propagation();
       })
-      .when(Boolean(ask.lead), (el) => el.child(this.markdown("ask-lead", ask.lead)))
+      .when(Boolean(ask.lead), (el) => el.child(div().pb(4).text_size(16).font_semibold().child(this.markdown("ask-lead", ask.lead))))
       .children(ask.options.map((o, i) => v_flex().id(`ask-${i}`).px(12).py(8).rounded(10).border_1()
         .border_color(i === ask.current ? t.accent : t.border).bg(t.raised).cursor_pointer()
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.answer(i); })
         .child(div().text_size(14).font_medium().child(o.num ? `${o.num} ${o.label}` : o.label))
         .when(o.more.length > 0, (el) => el.child(div().text_size(13).text_color(t.dim).child(o.more.join(" "))))))
-      .children(ask.tail.map((line) => div().text_size(13).text_color(t.dim).child(line)));
+      .children(ask.tail.map((line) => div().text_size(13).text_color(t.dim).child(line))));
   }
 
   async openLink(url) {
@@ -930,7 +935,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), stick: Boolean(this.stick),
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), ask: Boolean(this.ask), stick: Boolean(this.stick),
       scroll: { y: o, h: v, c }, rows: this.rows.length, first: this.first, pending: this.pending,
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }

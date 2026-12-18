@@ -4,7 +4,7 @@ import time
 from conftest import CODE_BOXES, boxes, ink
 from records import *
 
-PANE = {"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code"}
+PANE = {"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "program": {"key": "claude", "name": "Claude Code", "agent": True}}
 
 
 def test_working_shows_while_claude_works(chat):
@@ -89,3 +89,35 @@ def test_an_empty_session_waits_without_blinking(chat):
     c.append(say("now something"))
     c.wait(1000)
     assert c.probe()["rows"] == 1
+
+
+def test_claude_gone_gives_the_pane_back_to_the_terminal(chat):
+    c = chat(session(user("hi"), say("hello"), done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    # Two Ctrl-D: Claude quits, the shell is the pane's program again; Herdr keeps the app it last heard of.
+    c.step("state", "panes", [{**PANE, "program": {"key": "shell", "name": "zsh"}, "status": None}])
+    c.wait(2000)
+    assert [r for r in c.ran if r[0] == "pane.view"] == [["pane.view", {"pane": "p1", "mod": "chat"}]]
+
+
+DIALOG = ["> earlier output", "─" * 60, " Ask  Zip ✔  Where  Submit", "", " Where to put the fixed zip?", "",
+          "❯ 1. p1 now, x1 later", "     Put it on p1 now, on x1 when the game is closed.", "  2. Only p1", "     Leave x1 alone.", "",
+          "Enter to select · Esc to cancel"]
+
+
+def test_a_dialog_stands_apart_from_the_chat(chat):
+    c = chat(session(user("hi"), say("hello"), done()), pane="p1", terminal="t1")
+    c.step("screen", "t1", DIALOG)
+    c.step("state", "panes", [{**PANE, "terminal": "t1", "status": "blocked"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(600)
+    img = c.shot()
+    px = img.load()
+    page = px[4, 4]
+    # The card's first block below the chat: on the page, a line of text; on its own panel, the panel.
+    q = ink(img, (0, 300, 700, 900))[0]
+    from collections import Counter
+    [(common, _)] = Counter(img.crop(tuple(v * 2 for v in q)).get_flattened_data()).most_common(1)
+    assert (common == page, c.probe()["ask"]) == (False, True)

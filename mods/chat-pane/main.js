@@ -118,6 +118,6 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .child(head)
-      .when(p.app === "claude-code" || p.view === "chat", el => el.child(h_flex().h_full().items_center().child(viewSwitch(t, pane, p.view === "chat"))));
+      .when((p.program?.key ? p.program.key === "claude" : p.app === "claude-code") || p.view === "chat", el => el.child(h_flex().h_full().items_center().child(viewSwitch(t, pane, p.view === "chat"))));
   }
 }
