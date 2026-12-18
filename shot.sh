@@ -15,8 +15,9 @@ if [ -n "$file" ]; then
   scp -q "$file" "suor:$remote/in.jsonl"
   props=$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["transcript"]=sys.argv[2]; print(json.dumps(p))' "$props" "/home/suor/$remote/in.jsonl")
 fi
-ssh suor "cd ~/projects/herdr-app && home=\$(mktemp -d) && cp -r ~/$remote/home/. \$home/ && \
+# The harness takes one step a line: wait, the acts, then the shot.
+steps=$(python3 -c 'import json,sys; [print(json.dumps(s)) for s in [["wait", int(sys.argv[1])], *json.loads(sys.argv[2]), ["shot", sys.argv[3]]]]' "$ms" "$act" "/home/suor/$remote/out.png")
+echo "$steps" | ssh suor "cd ~/projects/herdr-app && home=\$(mktemp -d -p ~/$remote) && cp -r ~/$remote/home/. \$home/ && \
   HERDR_APP_HOME=\$home HERDR_SHOT_MOD=\$HOME/$remote/mod HERDR_SHOT_PROPS='$props' HERDR_SHOT_SIZE=$size \
-  HERDR_SHOT_MS=$ms HERDR_SHOT_DO='$act' HERDR_SHOT_OUT=\$HOME/$remote/out.png cargo test -q --release --bin herdr-app mods::shot -- --ignored --nocapture 2>&1 \
-  | grep -E 'clipboard:|panicked|error|FAILED' -A5; rm -rf \$home"
+  cargo test -q --release --bin herdr-app mods::shot -- --ignored --nocapture 2>&1 | grep -E '^@@|panicked|error|FAILED' -A5; rm -rf \$home"
 scp -q "suor:$remote/out.png" "$out"
