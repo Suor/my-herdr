@@ -1261,7 +1261,8 @@ export default class Chat extends View {
         if (!m.control && !m.alt) return;
         if (e.keystroke === "ctrl-d") this.ctrlD(cx); else this.key(e.keystroke);
         cx.stop_propagation();
-      }).bg(t.background).text_color(t.foreground)
+      // The system sans ChatGPT asks for, Noto Sans here: code keeps the mono font it sets for itself.
+      }).bg(t.background).text_color(t.foreground).font_family("Noto Sans")
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)

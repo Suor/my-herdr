@@ -200,3 +200,15 @@ def test_paragraphs_pasted_after_a_quote_mark_stay_one_quote(chat):
     lines = ink(img, (0, 0, 700, 400))[:3]
     # Quoted lines stand in from the bubble's edge: both pasted paragraphs do, the question doesn't.
     assert (lines[1][0] == lines[0][0], lines[2][0] < lines[0][0]) == (True, True)
+
+
+def test_prose_is_set_in_noto_sans_as_chatgpt_shows_it_here(chat):
+    # ChatGPT asks for the system sans, which is Noto Sans on this desktop.
+    from PIL import ImageFont
+    c = chat(session(user("hi"), say("Hamburgefonstiv"), done()))
+    word = ink(c.shot(), (0, 60, 700, 300))[-1]
+    # Width over height doesn't depend on the size: compared with the font's own.
+    font = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 100)
+    x0, y0, x1, y1 = font.getbbox("Hamburgefonstiv")
+    shown, want = (word[2] - word[0]) / (word[3] - word[1]), (x1 - x0) / (y1 - y0)
+    assert abs(shown / want - 1) < 0.03
