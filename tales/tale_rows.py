@@ -173,6 +173,15 @@ def test_a_code_block_in_a_language_without_a_grammar_is_colored(chat):
     assert len(hues) > 20
 
 
+def test_a_quoted_line_of_code_in_a_message_is_colored(chat):
+    text = '>         if (b.getName().find("Attack.") != 0 && id != ID.AP_StepNHit && id != ID.AP_AttackAlternate) continue\nwhy do we need special handling for these?'
+    c = chat(session(user(text), say("ok"), done()))
+    img = c.shot()
+    x0, y0, x1, y1 = boxes(img, CODE_BOXES)[0]
+    hues = {p for p in img.crop((x0 * 2, y0 * 2, x1 * 2, y1 * 2)).get_flattened_data() if max(p[:3]) - min(p[:3]) > 30}
+    assert len(hues) > 20
+
+
 def test_a_stray_fence_after_a_nested_block_leaves_the_rest_as_text(chat):
     # Claude nests ```bash in ```markdown and closes both: the second closer opens nothing.
     text = 'Like this:\n\n```markdown\nTake the original and run:\n\n```bash\nrosetta -lru --old <a> <b>\n```\n```\n\nApply it?'
