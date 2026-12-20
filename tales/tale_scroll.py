@@ -1,4 +1,5 @@
 """Scrolling and showing again: ../FEATURES.md 30, 32–35."""
+import pytest
 from conftest import ink
 from records import *
 
@@ -179,3 +180,18 @@ def test_a_taller_pane_scrolled_up_still_shows_the_chat(chat):
     c.wait(500)
     c.resize(700, 1400)
     assert len(ink(c.shot(), (0, 0, 700, 1280))) > 10
+
+
+@pytest.mark.parametrize("scale", [1.25, 0.8])
+@pytest.mark.parametrize("up", [0, 1500])
+def test_zooming_still_shows_the_chat(chat, scale, up):
+    c = chat(session(long(), done()), pane="p1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "program": {"key": "claude"}, "status": "idle"}])
+    c.wait(500)
+    if up: c.wheel(300, 300, up)
+    for k in range(1, 4):
+        c.step("zoom", 1 + (scale - 1) * k)
+        c.step("wait", 60)
+    c.wait(500)
+    rows = [b for b in ink(c.shot(), (0, 0, 700, 780))]
+    assert len(rows) > 5
