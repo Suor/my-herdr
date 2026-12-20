@@ -458,7 +458,8 @@ class Row extends View {
 export default class Chat extends View {
   // Following the bottom is the scroll area's own job: it lands there in the frame the rows grow or reflow.
   get stick() { return this._stick; }
-  set stick(on) { this._stick = on; this.scroll?.stick_to_bottom?.(on); }
+  // Held at a message of one's own, the end is reached a page at a time, never by the list on its own.
+  set stick(on) { this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null); }
 
   init(_props, cx) {
     this.views = new Map(); // first row index of a drawn item → its Row
@@ -538,9 +539,13 @@ export default class Chat extends View {
         console.error(`chat: reading ${s.path} stalled since ${new Date(s.beat).toISOString()}, starting over`);
         this.follow(s, cx);
       }
-      // Scrolled down to the very end, by wheel or drag: new rows follow again.
+      // Scrolled down to the very end by wheel: the chat keeps to the end again. Only a scroll counts:
+      // new rows not laid out yet leave the end where it was.
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-      if (!this.stick && !this.restore && !this.target && this.rows.length && o + v >= c - 1) this.stick = true;
+      if (this.wheeled && !this.stick && !this.restore && !this.target && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
+      this.wheeled = false;
+      // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
+      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; cx.notify(); }
       if (this.stick && !this.restore && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
       const p = panes().find((p) => p.pane === pane), status = p?.status;
@@ -582,7 +587,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "stick", "view", "attached", "sent", "minH", "pinned"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "assets", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "minH", "pinned"]) this[k] = old[k];
     // Editors belong to the copy that made them.
     for (const row of this.rows) row.ed = null;
     this.syncViews(cx);
@@ -623,7 +628,7 @@ export default class Chat extends View {
   attach(terminal, cx) {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
-    this.rows = []; this.pending = []; this.error = null; this.stick = true; this.minH = null; this.pinned = null;
+    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null;
     this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
@@ -683,6 +688,9 @@ export default class Chat extends View {
     s.size = at;
     const before = this.rows.length;
     for (const line of lines) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
+    // What is read stays put, but a message of one's own is followed by its answer until it reaches the top.
+    if (before && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
+    else if (before && this.rows.length > before && this.cap == null) { this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
       const files = this.sent.get(this.pending.shift());
       for (const [k, p] of (r.pics ?? []).entries()) p.file ??= files?.[k];
@@ -699,11 +707,21 @@ export default class Chat extends View {
   // (revealing the last row would show the top of a row taller than the view).
   page(dir, cx) {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    const y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
-    this.stick = y >= c - v - 1;
+    let y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
+    // A message of one's own at the top: the rest of the answer waits below.
+    if (this.cap != null && dir === Infinity && y > this.cap) { y = this.cap; this.cap = null; this.unseen = true; }
+    if (dir !== Infinity) this.cap = null;
+    if (y >= c - v - 1) this.atEnd(y); else this.stick = false;
     this.target = { y, h: v, at: Date.now() };
     this.scroll.scroll_to_item(0);
     cx.notify();
+  }
+
+  // Back at the end, the answer to one's own message is followed again while the message is still on screen.
+  atEnd(y) {
+    this.unseen = false;
+    this.cap = this.mine != null && this.mine >= y - 1 ? this.mine : null;
+    this.stick = true;
   }
 
   atBottom() {
@@ -730,6 +748,7 @@ export default class Chat extends View {
     this.attached = [];
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.pending.push(text);
+    this.mine = this.cap = this.scroll.content_size().height;
     // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
     if (images.length) this.sent.set(text, images.map(({ a }) => a.file));
     this.stick = true;
@@ -973,7 +992,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), ask: Boolean(this.ask), stick: Boolean(this.stick),
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, rows: this.rows.length, first: this.first, pending: this.pending,
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
@@ -1197,7 +1216,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e) => { if (e.delta.y > 0) this.stick = false; })
+          .on_scroll_wheel((e) => { this.wheeled = true; if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h)))
@@ -1214,6 +1233,8 @@ export default class Chat extends View {
         .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
+          .when(Boolean(this.unseen) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(6).px(10).py(4).rounded(8)
+            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child("↓ Next").on_click((_e, cx) => this.page(1, cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.

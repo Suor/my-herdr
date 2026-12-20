@@ -11,12 +11,89 @@ def at_end(p):
     return p["scroll"]["y"] + p["scroll"]["h"] >= p["scroll"]["c"] - 1
 
 
-def test_follows_new_rows_at_the_end(chat):
+def new_badge(c):
+    """The box of the accent-colored "new" badge over the input, if shown."""
+    img = c.shot()
+    pts = [(x // 2, y // 2) for y in range(0, img.height, 4) for x in range(0, img.width, 4)
+           if (lambda p: p[2] > 150 and p[0] < 90)(img.getpixel((x, y)))]
+    return (min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts)) if pts else None
+
+
+def test_new_rows_at_the_end_leave_what_is_read_in_place(chat):
+    # Reading the last answer, the next one doesn't push it away: a badge says it came.
     c = chat(session(long(), done()))
+    c.wait(500)
+    y = round(c.probe()["scroll"]["y"])
+    assert new_badge(c) is None
     c.append(say("a new answer " * 40))
     c.wait(1000)
     p = c.probe()
-    assert (p["rows"], at_end(p), p["stick"]) == (61, True, True)
+    b = new_badge(c)
+    assert (p["rows"], round(p["scroll"]["y"]), b is not None) == (61, y, True)
+    c.click((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+    c.wait(500)
+    assert (at_end(c.probe()), new_badge(c)) == (True, None)
+
+
+def test_a_sent_message_scrolls_to_the_end(chat):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    c.append(user("my next question"))
+    c.wait(1000)
+    assert at_end(c.probe())
+
+
+def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is_at_the_top(chat):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    top = c.probe()["scroll"]["c"]
+    c.append(user("my next question"))
+    c.wait(500)
+    assert at_end(c.probe())
+    c.append(say("a short start"))
+    c.wait(500)
+    assert (at_end(c.probe()), new_badge(c)) == (True, None)
+    c.append(say("a long answer " * 400))
+    c.wait(1000)
+    y = c.probe()["scroll"]["y"]
+    assert (0 <= y - top <= 12, new_badge(c) is not None) == (True, True)
+
+
+def test_back_at_the_end_the_answer_is_followed_again_until_the_message_is_at_the_top(chat):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    top = c.probe()["scroll"]["c"]
+    c.append(user("my next question"))
+    c.append(say("a short start"))
+    c.wait(800)
+    c.wheel(300, 300, 400)
+    c.wheel(300, 300, -2000)
+    c.wait(500)
+    c.append(say("a long answer " * 400))
+    c.wait(1000)
+    y = c.probe()["scroll"]["y"]
+    assert (0 <= y - top <= 12, new_badge(c) is not None) == (True, True)
+
+
+def test_no_badge_when_what_came_fits_at_the_end(chat):
+    # Another tool call joins the tool row at the end: nothing is below, so nothing to point at.
+    c = chat(session(long(), tools("Bash")))
+    c.wait(500)
+    c.append(tools("Bash"))
+    c.wait(1000)
+    assert (at_end(c.probe()), new_badge(c)) == (True, None)
+
+
+def test_the_badge_goes_once_what_came_is_on_screen(chat):
+    # A taller view, as when the working line goes, shows what came: the reader is at the end.
+    c = chat(session(long(), done()))
+    c.wait(500)
+    c.append(say("a short one"))
+    c.wait(800)
+    assert new_badge(c) is not None
+    c.resize(700, 1000)
+    c.wait(800)
+    assert (at_end(c.probe()), new_badge(c)) == (True, None)
 
 
 def test_scrolled_up_it_stays(chat):
@@ -29,18 +106,6 @@ def test_scrolled_up_it_stays(chat):
     after = c.probe()
     assert after["rows"] == 61
     assert (after["stick"], round(after["scroll"]["y"])) == (False, round(before["scroll"]["y"]))
-
-
-def test_scrolling_back_to_the_end_follows_again(chat):
-    c = chat(session(long(), done()))
-    c.wheel(300, 300, 400)
-    c.wait(500)
-    c.wheel(300, 300, -2000)
-    c.wait(500)
-    c.append(say("a new answer " * 40))
-    c.wait(1000)
-    p = c.probe()
-    assert (at_end(p), p["stick"]) == (True, True)
 
 
 def test_paging(chat):
