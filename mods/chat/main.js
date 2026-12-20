@@ -261,7 +261,7 @@ function addRecord(rows, o) {
       if (b.type === "text" && b.text.trim()) {
         const images = (rows.read ?? []).filter((r) => r.path && !r.used && b.text.includes(baseName(r.path)));
         for (const r of images) r.used = true;
-        rows.push({ kind: "text", text: b.text, images });
+        rows.push({ kind: "text", text: dropStrayFence(b.text), images });
       }
       else if (b.type === "thinking" && b.thinking?.trim()) rows.push({ kind: "thinking", text: b.thinking });
       else if (b.type === "tool_use") {
@@ -297,6 +297,21 @@ async function locate(machine, abs, cwd) {
   if (rel) for (let d = cwd; d.length > home().length && d.includes("/");) { d = d.slice(0, d.lastIndexOf("/")); paths.push(`${d}/${rel}`); }
   const r = await sh(machine, 'for p; do [ -e "$p" ] && { printf %s "$p"; exit; }; done', paths).catch(() => null);
   return r?.stdout || null;
+}
+
+// A bare fence that never closes is a stray closer, as after ```bash nested in ```markdown with three backticks
+// each: it would turn the rest of the message into code.
+function dropStrayFence(md) {
+  const lines = md.split("\n");
+  let open = null;
+  for (const [i, line] of lines.entries()) {
+    const m = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (!m) continue;
+    if (!open) open = { i, fence: m[1], info: m[2].trim() };
+    else if (m[1][0] === open.fence[0] && m[1].length >= open.fence.length && !m[2].trim()) open = null;
+  }
+  if (open && !open.info) lines.splice(open.i, 1);
+  return lines.join("\n");
 }
 
 // `path:line` code spans become links; links with a non-web target point at files.

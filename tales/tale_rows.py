@@ -171,3 +171,11 @@ def test_a_code_block_in_a_language_without_a_grammar_is_colored(chat):
     x0, y0, x1, y1 = boxes(img, CODE_BOXES)[0]
     hues = {p for p in img.crop((x0 * 2, y0 * 2, x1 * 2, y1 * 2)).get_flattened_data() if max(p[:3]) - min(p[:3]) > 30}
     assert len(hues) > 20
+
+
+def test_a_stray_fence_after_a_nested_block_leaves_the_rest_as_text(chat):
+    # Claude nests ```bash in ```markdown and closes both: the second closer opens nothing.
+    text = 'Like this:\n\n```markdown\nTake the original and run:\n\n```bash\nrosetta -lru --old <a> <b>\n```\n```\n\nApply it?'
+    c = chat(session(user("hi"), say(text), done()))
+    img = c.shot()
+    assert len(boxes(img, CODE_BOXES)) == 1
