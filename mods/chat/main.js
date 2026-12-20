@@ -22,7 +22,7 @@ let BOUND = false;
 const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 
 // pid → config dir (CLAUDE_CONFIG_DIR) → sessions/<pid>.json → projects/*/<sessionId>.jsonl
-// A terminal on another machine (`p1/t1`) has its Claude and its files there.
+// A terminal on another machine (`box/t1`) has its Claude and its files there.
 // Runs where the transcript is. `rows path from`: the complete lines after `from`, cut to what the chat
 // reads, after a "consumed-up-to total" line; an image keeps only its [line offset, index] to fetch it by.
 // `image path offset index`: that image's base64.
