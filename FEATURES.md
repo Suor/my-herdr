@@ -92,7 +92,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 
 ## Reading and speed (`mods/chat`)
 
-36. The transcript is watched, not polled; a session on another machine (`hc` on p1) works the same way. **[t]**
+36. The transcript is watched, not polled; a session on another machine (`hc` on another host) works the same way. **[t]**
 37. Follows `/clear`, a resumed session and a restarted Claude. **[t]**
 38. A new session, or a failure, never blinks: what is on screen stays until there is something new.
 39. Typing stays instant: nothing heavy runs on the main thread, only new rows are drawn, rows above never redraw,
