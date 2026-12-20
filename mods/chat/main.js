@@ -156,9 +156,9 @@ const TAIL = 3000;
 const CHIP = /\[Image #?(\d+)\]/g;
 function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
-  if (content != null) return [`Write(${path})`, `Wrote ${plural(content.split("\n").length, "line")}`];
+  if (content != null) return [["Write(", path, ")"], `Wrote ${plural(content.split("\n").length, "line")}`];
   const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
-  return [shell ? `${shell} ${path}` : `Update(${path})`, null, n("+"), n("-")];
+  return [shell ? [`${shell} `, path, ""] : ["Update(", path, ")"], null, n("+"), n("-")];
 }
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
 const withLines = (row, full) => Object.assign(row, { full, lines: editLines(row, full) });
@@ -1128,9 +1128,14 @@ export default class Chat extends View {
   }
 
   edit(id, row, t) {
-    const [head, sum, add, del] = editHead(row, this.session?.cwd), more = row.lines.find((l) => l.more);
+    const [[before, path, after], sum, add, del] = editHead(row, this.session?.cwd), more = row.lines.find((l) => l.more);
+    // The file opens at the extract's first line, as a file link in a message does, and reads as the rest of the line.
+    // A removed line's number is the old file's.
+    const at = (row.lines.find((l) => l.n != null && l.kind !== "-") ?? row.lines.find((l) => l.n != null))?.n;
+    const name = h_flex().child(before).child(div().id(`${id}-file`).cursor_pointer()
+      .child(path).on_click(() => this.openLink(`file://${encodeURI(row.file)}${at ? `:${at}` : ""}`))).child(after);
     return v_flex().text_size(13)
-      .child(h_flex().gap(8).child(head).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
+      .child(h_flex().gap(8).child(name).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
         .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`))))
       .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg)
         .when(Boolean(row.ed), (e) => e.child(Editor.new(row.ed).bg(CODE.bg).text_color(CODE.fg).border_0()))

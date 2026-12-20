@@ -64,3 +64,12 @@ def test_fold_opens_and_closes_in_place(chat):
     img, [closed] = code_boxes(c)
     assert closed == box
     assert [e["full"] for e in c.probe()["edits"]] == [False]
+
+
+def test_the_file_in_a_header_looks_as_the_rest_of_it(chat):
+    # It opens on a click, but nothing marks it out.
+    c = chat(session(edit(F, [" a", "-b", "+c"]), done()))
+    img, [box] = code_boxes(c)
+    x0, y0, x1, y1 = ink(img, (box[0], box[1] - 30, box[2], box[1] - 2))[0]
+    name = img.crop((x0 * 2, y0 * 2, (x0 + 100) * 2, y1 * 2))
+    assert {p for p in name.get_flattened_data() if max(p) - min(p) > 40} == set()

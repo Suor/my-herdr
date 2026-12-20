@@ -45,6 +45,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 
 17. As in Claude's terminal: header `Update(path) +N -M`, `Write(path)` and its line count, files a shell command
     changed; file line numbers; red and green lines in the terminal's dark colors, changed words a step brighter.
+    The header's file opens at the extract's first line on a click, looking as the rest of the header.
 18. Code is always on a dark block, in either theme, using the whole width; syntax-colored by the file, or by a guess
     when a block names no language, or one with no grammar here (squirrel), and reads as code; a selection on it
     keeps the text readable.
