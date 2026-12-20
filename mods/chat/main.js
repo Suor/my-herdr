@@ -314,6 +314,35 @@ function dropStrayFence(md) {
   return lines.join("\n");
 }
 
+// "> " typed and then code pasted marks only its first line: the code's other lines, blank ones inside it
+// included, join the quote as one fenced block, which markdown would otherwise end at them.
+function quotePasted(md) {
+  const lines = md.split("\n"), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    // Pasted paragraphs: single blank lines between them, and a wider gap where the message goes on.
+    if (/^> {0,3}\S/.test(lines[i]) && (i === 0 || !lines[i - 1].startsWith(">"))) {
+      let end = i + 1;
+      while (end < lines.length && !lines[end].startsWith(">") && !(!lines[end].trim() && !lines[end + 1]?.trim())) end++;
+      if (end < lines.length - 1 && !lines[end].trim() && lines.slice(i + 1, end).some((l) => !l.trim())) {
+        out.push(lines[i], ...lines.slice(i + 1, end).map((l) => (l.trim() ? `> ${l}` : ">")));
+        i = end - 1;
+        continue;
+      }
+    }
+    if (!/^> {5,}\S/.test(lines[i])) { out.push(lines[i]); continue; }
+    const code = [lines[i].slice(2)];
+    for (let k = i + 1; k < lines.length && !lines[k].startsWith(">"); k++) {
+      const next = lines.slice(k).find((l) => l.trim());
+      if (!/^ {4,}\S/.test(lines[k].trim() ? lines[k] : next ?? "")) break;
+      code.push(lines[k]);
+      i = k;
+    }
+    const cut = Math.min(...code.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
+    out.push("> ```", ...code.map((l) => `> ${l.slice(cut)}`), "> ```");
+  }
+  return out.join("\n");
+}
+
 // `path:line` code spans become links; links with a non-web target point at files.
 function linkFiles(md, cwd) {
   const parts = md.split(/(```[\s\S]*?```)/);
@@ -1069,7 +1098,7 @@ export default class Chat extends View {
   bubble(id, text, t, pics = []) {
     const n = [...text.matchAll(CHIP)].map((m) => m[1]);
     // No-break spaces pad the chip inside its highlight, as the input's token is padded.
-    const md = text.replace(CHIP, (_m, k) => `\u2060\u00a0Image\u00a0${k}\u00a0\u2060`).replace(SLASH_RE, (m) => `\u2060\u00a0${m}\u00a0\u2060`), view = this.markdown(id, md);
+    const md = quotePasted(text).replace(CHIP, (_m, k) => `\u2060\u00a0Image\u00a0${k}\u00a0\u2060`).replace(SLASH_RE, (m) => `\u2060\u00a0${m}\u00a0\u2060`), view = this.markdown(id, md);
     const shown = linkFiles(md, this.session?.cwd ?? home());
     for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
     return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")

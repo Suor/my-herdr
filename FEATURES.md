@@ -24,6 +24,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
    the editor (`path:line` spans, relative links, `.nut` and other files included); a bare name or a path from some
    folder of the project is found as smart-subl finds it, through the project's Sublime folders.
    A stray closing fence (```bash nested in ```markdown, both closed) doesn't turn the rest into code.
+   Code or paragraphs pasted after a typed "> " stay one quote: code as one block, paragraphs up to the double
+   blank line after the paste.
 8. Mermaid diagrams are drawn, with nothing to install.
 9. The person's messages read as in ChatGPT: a bubble on the right; line breaks and `>` quotes as typed, also while
    the message is still queued.

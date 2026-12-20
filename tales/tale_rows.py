@@ -179,3 +179,24 @@ def test_a_stray_fence_after_a_nested_block_leaves_the_rest_as_text(chat):
     c = chat(session(user("hi"), say(text), done()))
     img = c.shot()
     assert len(boxes(img, CODE_BOXES)) == 1
+
+
+def test_code_pasted_after_a_quote_mark_stays_one_quoted_block_and_is_colored(chat):
+    # "> " typed, then the code pasted: only its first line carries the mark.
+    text = '>     kept = []\n    for f, inner in files:\n        if not FILES_SKIP_RE.search(inner):\n            kept.append((f, inner))\n        elif not OPTS["quiet"]:\n            print(yellow("SKIPPING: %s" % f), file=sys.stderr)\n\n\nwhy separate cycle for this?'
+    c = chat(session(user(text), say("ok"), done()))
+    img = c.shot()
+    blocks = boxes(img, CODE_BOXES)
+    x0, y0, x1, y1 = blocks[0]
+    hues = {p for p in img.crop((x0 * 2, y0 * 2, x1 * 2, y1 * 2)).get_flattened_data() if max(p[:3]) - min(p[:3]) > 30}
+    assert (len(blocks), len(hues) > 20) == (1, True)
+
+
+def test_paragraphs_pasted_after_a_quote_mark_stay_one_quote(chat):
+    # Pasted paragraphs keep single blank lines between them; the message goes on after a wider gap.
+    text = '> First pasted paragraph.\n\nSecond pasted paragraph.\n\n\nmy question?'
+    c = chat(session(user(text), say("ok"), done()))
+    img = c.shot()
+    lines = ink(img, (0, 0, 700, 400))[:3]
+    # Quoted lines stand in from the bubble's edge: both pasted paragraphs do, the question doesn't.
+    assert (lines[1][0] == lines[0][0], lines[2][0] < lines[0][0]) == (True, True)
