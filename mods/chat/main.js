@@ -600,9 +600,10 @@ export default class Chat extends View {
       this.viewed = viewed;
       this.onScreen = viewed && this.shown();
       // Claude gone for a second after being there: the pane is a terminal again.
+      // Never seen here, as after a reboot, it gets three seconds: it may be starting.
       // The program, not the app: Herdr keeps the app it last heard of after Claude quits.
       if (claudeIn(p)) this.away = 0;
-      else if (viewed && this.away != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
+      else if (viewed && (this.away ??= p.program?.key ? -13 : null) != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
       const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal) : null;

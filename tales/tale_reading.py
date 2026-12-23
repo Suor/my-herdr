@@ -102,6 +102,27 @@ def test_claude_gone_gives_the_pane_back_to_the_terminal(chat):
     assert [r for r in c.ran if r[0] == "pane.view"] == [["pane.view", {"pane": "p1", "mod": "chat"}]]
 
 
+def restored(chat):
+    c = chat([], pane="p1", terminal="t1")
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.step("state", "panes", [{**PANE, "program": {"key": "shell", "name": "zsh"}, "status": None}])
+    return c
+
+
+def test_a_chat_restored_over_a_bare_shell_gives_way_to_the_terminal(chat):
+    c = restored(chat)
+    c.wait(4000)
+    assert [r for r in c.ran if r[0] == "pane.view"] == [["pane.view", {"pane": "p1", "mod": "chat"}]]
+
+
+def test_a_chat_restored_while_claude_is_starting_stays(chat):
+    c = restored(chat)
+    c.wait(1500)
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.wait(4000)
+    assert [r for r in c.ran if r[0] == "pane.view"] == []
+
+
 DIALOG = ["> earlier output", "─" * 60, " Ask  Zip ✔  Where  Submit", "", " Where to put the fixed zip?", "",
           "❯ 1. p1 now, x1 later", "     Put it on p1 now, on x1 when the game is closed.", "  2. Only p1", "     Leave x1 alone.", "",
           "Enter to select · Esc to cancel"]
