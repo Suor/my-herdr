@@ -12,7 +12,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 1. A pane is shown as its terminal or as a chat; nothing else changes. No extra panes, no stack: splits, tabs,
    workspaces and moves work as for any pane, each pane independently. **[t]**
 2. Ctrl-Shift-Space switches the focused pane between the two. New panes and tabs open as terminals. **[t]**
-3. Only a pane running Claude can be a chat; when Claude exits (two Ctrl-D too), the pane goes back to the terminal.
+3. Only a pane running Claude or Codex can be a chat; when it exits (two Ctrl-D too), the pane goes back to the terminal.
 4. The pane's header shows `<session title> - claude`, then the folder and the branch, and the chat/terminal state
    on the right, dropped when there is no room for it. **[t]**
 5. Keys the chat doesn't use itself go to Herdr as in a terminal pane (Alt+Shift+Up/Down, Alt+1…). **[t]**
@@ -146,6 +146,16 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 49. Scrolling reaches the first message of any session: rows come as one nears an end of those drawn, and what is read stays put. **[t]** (`mods/chat`)
 50. A scrollbar at the right edge, always there when the chat is longer than the view, tells where in the whole session one is, not only
     in the rows drawn. Dragged, or pressed beside its thumb, it goes there. **[t]** (`mods/chat`)
+
+## Codex (`mods/chat/codex.js`)
+
+52. Codex's pane is a chat too, on this machine or another, its terminal staying as it is: what is sent, stopped or
+    answered in one shows in the other. The chat joins the app server `codex-pane` starts with each Codex.
+    - A message sent while it works joins the turn, as in its terminal; Esc stops the turn.
+    - Its questions and permissions are cards; one press never answers two.
+    - `/new`, `/resume` and the like in the terminal take the chat along.
+    - A command that opens a menu goes to the terminal, which shows at once.
+    - What only the terminal can answer, or a Codex with no server, shows as a card with a button to the terminal.
 
 ## The image viewer (`mods/chat-image`)
 

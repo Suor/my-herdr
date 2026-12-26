@@ -7,6 +7,7 @@ import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watc
 import { writeFile, readFile, readdir, unlink, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
+import { Codex, COMMANDS, NO_SERVER, QUIET, SOCKET, TERMINAL, codexBox, proxy } from "./codex.js";
 
 // Rows drawn, newest back: a row weighs 1 and each diff line 1 more, as each costs a frame's script about a row's time.
 const DRAWN = 350;
@@ -17,6 +18,8 @@ const MOD = `${appHome()}/mods/chat`;
 // terminal → the chat that last showed it. Switching to the terminal and back makes a new copy:
 // it takes over the old one's transcript, images and scroll position instead of rebuilding them.
 const LAST = new Map();
+// terminal → the thread its Codex was last seen at.
+const THREADS = new Map();
 // The input binds these keys itself: ours, matched at the input's depth and added later, win.
 let BOUND = false;
 
@@ -133,6 +136,7 @@ function remoteWatch(s) {
 
 async function sessionOf(terminal) {
   const got = JSON.parse((await hc(["get", terminal, "--json"])).stdout);
+  if (got.foreground?.name === "codex") return codexOf(terminal, got.foreground.pid, got.title);
   const pid = got.foreground?.name === "claude" ? got.foreground.pid : null;
   if (!pid) return null;
   const machine = machineOf(terminal);
@@ -147,6 +151,16 @@ async function sessionOf(terminal) {
     [ -n "$f" ] && printf '%s\\n%s\\n' "$f" "$cwd"`, [String(pid)]);
   const [path, cwd] = r.stdout.split("\n");
   return path ? { path, cwd, machine } : null;
+}
+
+// Codex is told of by its server; one started without it has none.
+async function codexOf(terminal, pid, title) {
+  const machine = machineOf(terminal), path = `codex:${machine ?? ""}:${pid}`;
+  const [sock, cwd] = (await sh(machine, SOCKET, [String(pid)])).stdout.split("\n");
+  if (!sock) return { agent: "codex", path, machine, title, command: null };
+  const target = machine && JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find((m) => m.name === machine)?.target;
+  if (machine && !target) throw new Error(`no ssh address for ${machine}`);
+  return { agent: "codex", path, cwd, machine, title, command: proxy(sock, target) };
 }
 
 // --- transcript -> rows ---------------------------------------------------------------
@@ -602,7 +616,7 @@ function savePos(path, { y, h, c, w, place, row, first, until, unseen, n, fresh,
 // Every open chat looks many times a second, and each answer is copied whole into JS: for a moment one serves all.
 let seenPanes = { at: 0, list: [] };
 const panesNow = () => (Date.now() - seenPanes.at < 100 ? seenPanes : (seenPanes = { at: Date.now(), list: panes() })).list;
-const claudeIn = (p) => p?.program?.key ? p.program.key === "claude" : p?.app === "claude-code";
+const agentIn = (p) => p?.program?.key ? ["claude", "codex"].find((k) => k === p.program.key) : { "claude-code": "claude", codex: "codex" }[p?.app];
 
 const QUIT_MS = 1500;
 
@@ -674,6 +688,7 @@ workflows Watch, pause or resume workflows`.split("\n").map((l) => {
     }),
   },
 };
+SLASH.codex = { terminal: COMMANDS };
 const DRAFTS = "drafts";
 // transcript:line offset,index of a dropped image → its file name, which Claude's transcript doesn't keep.
 const NAMES = "image-names";
@@ -731,7 +746,7 @@ export default class Chat extends View {
     this.bar = cx.new(Bar, { chat: this });
     this.over = cx.new(Asked, { chat: this });
     this.askFocus = cx.focus_handle();
-    this.input = TextareaState.new({ placeholder: "Message Claude…" });
+    this.input = TextareaState.new({ placeholder: `Message${{ claude: " Claude", codex: " Codex" }[agentIn(panes().find((p) => p.pane === props()?.pane))] ?? ""}…` });
     this.input.set_auto_grow(1, 8);
     // The thumbnails over the input follow its tokens: one deleted takes its image away.
     this.input.on("change", (_e, cx) => {
@@ -810,7 +825,7 @@ export default class Chat extends View {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
-        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length, fresh: this.fresh, own: this.followed() });
+        if (this.session?.path && this.view.h > 0) savePos(this.session.key ?? this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length, fresh: this.fresh, own: this.followed() });
       }
       // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
       const s = this.session;
@@ -858,13 +873,13 @@ export default class Chat extends View {
       // Claude gone for a second after being there: the pane is a terminal again.
       // Never seen here, as after a reboot, it gets three seconds: it may be starting.
       // The program, not the app: Herdr keeps the app it last heard of after Claude quits.
-      if (claudeIn(p)) this.away = 0;
+      if (agentIn(p)) this.away = 0;
       else if (viewed && (this.away ??= p.program?.key ? -13 : null) != null && (this.away += ticks) >= 7 && this.away - ticks < 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
       // A command may start no turn.
       if (this.starting && (status === "working" || Date.now() - this.starting > 3000)) { this.starting = null; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
-      const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal, status === "blocked") : null;
+      const ask = !terminal || !viewed || !this.shown() ? null : this.session?.agent === "codex" ? this.codexAsk(status) : status === "blocked" || this.ask ? askBox(terminal, status === "blocked") : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
         // A dialog takes the keyboard while the input is hidden; its end, or its "Type something" option, gives it back.
         const mine = focused()?.pane === pane;
@@ -1057,6 +1072,7 @@ export default class Chat extends View {
 
   // Reads the transcript as it grows.
   follow(mine, cx) {
+    if (mine.agent === "codex") return this.followCodex(mine, cx);
     const terminal = mine.terminal, dir = mine.path.slice(0, mine.path.lastIndexOf("/"));
     // One loop per session: a newer one, started by the watchdog, retires this.
     const gen = mine.gen = (mine.gen ?? 0) + 1, live = () => this.session === mine && mine.gen === gen;
@@ -1081,6 +1097,61 @@ export default class Chat extends View {
         }
       }
     });
+  }
+
+  followCodex(mine, cx) {
+    const terminal = mine.terminal, gen = mine.gen = (mine.gen ?? 0) + 1, live = () => this.session === mine && mine.gen === gen;
+    const again = (cx) => { this.attach(null, cx); this.attach(terminal, cx); };
+    cx.spawn(async (cx) => {
+      while (live() && mine.command) {
+        const c = mine.codex = new Codex({ command: mine.command, thread: THREADS.get(terminal), title: mine.title, seen: mine.seen ??= new Set() });
+        this.watch = { cancel: () => c.close() };
+        mine.beat = Date.now();
+        // A quiet session says nothing, a dead connection neither: asked, only the first answers.
+        const ping = cx.timer.every(60000, () => { c.call("thread/loaded/list", {}).then(() => { mine.beat = Date.now(); }, () => {}); });
+        c.start().catch((e) => c.close(e.message));
+        try {
+          for (;;) {
+            const e = await c.next();
+            if (!live()) break;
+            mine.beat = Date.now();
+            if (e.thread) { THREADS.set(terminal, e.thread); return again(cx); }
+            THREADS.set(terminal, c.thread);
+            Object.assign(mine, { key: `codex:${c.thread}`, cwd: c.cwd ?? mine.cwd });
+            this.takeCodex(mine, e, cx);
+          }
+        } catch (e) {
+          if (live()) { console.error(`chat: ${mine.path}: ${e?.stack ?? e}`); this.error = `Codex can't be reached: ${e?.message ?? e}`; cx.notify(); }
+        } finally { ping.cancel(); c.close(); }
+        // Codex may have been started again, with another server.
+        let now;
+        while (live() && !now) { await cx.sleep(1000); now = await sessionOf(terminal).catch(() => null); }
+        if (live() && (now.path !== mine.path || !now.command)) return again(cx);
+      }
+    });
+  }
+
+  takeCodex(s, e, cx) {
+    const before = this.rows.length, unanswered = this.unanswered(), rows = s.codex.fresh(e);
+    this.rows.idle = !s.codex.turn;
+    for (const r of rows) {
+      const last = this.rows.at(-1);
+      if (r.kind === "tools" && last?.kind === "tools") last.names.push(...r.names);
+      else if (r.kind === "edit") this.rows.push(folded(r));
+      else if (r.kind === "text") this.rows.push({ ...r, text: dropStrayFence(r.text) });
+      else if (r.kind === "shell") this.rows.push({ ...r, lang: outputLang(r.cmd, r.text) });
+      else if (r.kind === "user") this.rows.push({ ...r, text: !r.cmd ? userText(r.text) || r.text : /[\n`]/.test(r.cmd) ? fence(r.text) : `\`${r.text}\`` });
+      else this.rows.push(r);
+    }
+    if (rows.length) this.grown(s, before, unanswered, cx); else cx.notify();
+  }
+
+  // What Codex waits on comes from its server; what only its terminal asks shows as its status alone, after a while:
+  // the status falls behind an answer given here.
+  codexAsk(status) {
+    const s = this.session, ask = s.command === null ? NO_SERVER : s.codex?.ask();
+    if (status !== "blocked" || ask) this.blockedAt = null; else this.blockedAt ??= Date.now();
+    return ask ?? (this.blockedAt && Date.now() - this.blockedAt > 1500 ? TERMINAL : null);
   }
 
   // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
@@ -1116,6 +1187,11 @@ export default class Chat extends View {
     } catch {}
     if (this.rows.length > before) this.log("rows", { from: before, kinds: this.rows.slice(before).slice(-50).map((r) => r.kind).join(" ") });
     if (back.length) this.giveBack(back, cx);
+    this.grown(s, before, unanswered, cx);
+  }
+
+  // Shows the rows added after the first `before` ones, when the message at `unanswered` had no answer yet.
+  grown(s, before, unanswered, cx) {
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
     const own = this.rows.slice(before).some((r) => r.kind === "user");
@@ -1131,7 +1207,7 @@ export default class Chat extends View {
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
       const sent = this.sent.get(this.landed(r.text));
       for (const [k, p] of (r.pics ?? []).entries()) {
-        const key = `${s.path}:${p.ref}`;
+        const key = `${s.key ?? s.path}:${p.ref}`;
         p.file ??= sent?.[k]?.file;
         if (sent?.[k]?.name) { names[key] = sent[k].name; named = true; }
         p.name = names[key];
@@ -1152,7 +1228,7 @@ export default class Chat extends View {
       this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now(), frame: this.frames };
       this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
     }
-    const pos = !before && this.rows.length ? loadPos(s.path) : null;
+    const pos = !before && this.rows.length ? loadPos(s.key ?? s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
     // An answer followed then has been followed since: its message is at the top, or the end is in view.
@@ -1692,6 +1768,7 @@ export default class Chat extends View {
     // Until the queued messages are back Claude's prompt isn't empty: this one would join them there.
     if (!text || !t || this.popping) return;
     if (this.typing()) {
+      if (this.session.agent === "codex") { this.session.codex.answer(this.ask.current, text); this.input.set_value(""); return; }
       run("terminal.paste", { terminal: t, text });
       run("terminal.send_key", { terminal: t, keys: "enter" });
       this.input.set_value("");
@@ -1716,7 +1793,7 @@ export default class Chat extends View {
     // hc holds a message while it counts a draft, and a draft taken from the prompt it still counts: Ctrl-U ends that.
     if (promptBox(t)?.draft === "") this.key("ctrl-u");
     cx.spawn(async (cx) => {
-      const r = images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
+      const r = this.session?.agent === "codex" ? await this.sendCodex(t, content.text, images).catch((e) => ({ code: 1, stderr: e.message })) : images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
         : await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]).catch((e) => ({ code: 1, stderr: String(e) }));
       if (r.code !== 0) { this.pending.splice(this.pending.indexOf(text), 1); this.input.set_value(text); notify({ title: "Not sent", body: r.stderr || r.stdout, level: "error" }); cx.notify(); }
     });
@@ -1758,6 +1835,25 @@ export default class Chat extends View {
     return { code: 0 };
   }
 
+  async sendCodex(t, text, images) {
+    const s = this.session, name = text.trim().match(SLASH_RE)?.[0].slice(1), paths = [];
+    // Its commands are its terminal's; one that answers there is gone on with there.
+    if (name && this.commands().some((c) => c.name === name || c.aliases?.includes(name))) {
+      const r = await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text.trim()]);
+      if (r.code === 0) { this.pending.splice(this.pending.indexOf(text.trim()), 1); if (!QUIET.includes(name)) this.showTerminal(); }
+      return r;
+    }
+    for (const { range, a } of images.toReversed()) {
+      const put = s.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
+      if (put && put.code !== 0) return put;
+      const path = put ? JSON.parse(put.stdout).path : a.file;
+      if (a.n) paths.unshift(path); else text = text.slice(0, range.start) + quoted(path) + text.slice(range.end);
+    }
+    if (!s.codex) throw new Error("Codex isn't connected yet");
+    await s.codex.send(text.trim(), paths);
+    return { code: 0 };
+  }
+
   saveDraft(terminal) {
     const c = this.input.content(), d = c.text ? JSON.stringify({ ...c, sel: this.input.selected_range(), attached: this.attached }) : null;
     if (d === this.savedDraft) return;
@@ -1779,7 +1875,7 @@ export default class Chat extends View {
 
   // The draft moves between Claude's prompt and this input, cursor and all, so only one holds it.
   takeDraft(terminal, cx) {
-    const box = terminal && promptBox(terminal), lent = this.lent;
+    const box = terminal && (agentIn(panesNow().find((p) => p.terminal === terminal)) === "codex" ? codexBox : promptBox)(terminal), lent = this.lent;
     this.lent = null;
     // Emptied in the terminal: so is the input. Without a screen to read, the input stays as it was.
     if (lent != null && box && !box.draft) { this.input.set_value(""); this.attached = []; cx.notify(); }
@@ -1823,7 +1919,8 @@ export default class Chat extends View {
 
   // Claude puts an interrupted message back in its prompt: it comes here, or the next one sent would join it.
   interrupt(cx) {
-    const terminal = this.session?.terminal;
+    const terminal = this.session?.terminal, codex = this.session?.codex;
+    if (codex) return void (this.ask ? codex.refuse() : codex.interrupt())?.catch((e) => notify({ title: "Not stopped", body: e.message, level: "error" }));
     if (!terminal || this.ask) return this.key("escape");
     this.key("escape");
     let tries = 15;
@@ -1864,6 +1961,13 @@ export default class Chat extends View {
 
   // Arrows rather than digits: they pick an option the same way in every Claude dialog.
   answer(i) {
+    if (this.session?.agent === "codex") {
+      if (this.ask.options[i].terminal) return this.showTerminal();
+      // Only what is on screen is answered: a second press must not take the next question with it.
+      const c = this.session.codex;
+      if (JSON.stringify(c.ask()) === JSON.stringify(this.ask)) c.answer(i);
+      return;
+    }
     const terminal = props()?.terminal;
     const d = i - this.ask.current;
     for (let k = 0; k < Math.abs(d); k++) run("terminal.send_key", { terminal, keys: d > 0 ? "down" : "up" });
@@ -1883,6 +1987,14 @@ export default class Chat extends View {
     if (found && this.call?.end === end) { this.call = { ...found, end }; this.drawSoon(); }
   }
 
+  codexKey(key, cx) {
+    const c = this.session.codex, n = Number(key);
+    if (key === "enter") return this.answer(this.ask.current);
+    if (n >= 1 && n <= this.ask.options.length) return this.answer(n - 1);
+    if (key === "escape") return this.interrupt(cx);
+    if ((key === "up" || key === "down") && c?.ask()) { c.step(key === "up" ? -1 : 1); this.ask = c.ask(); this.refocus(); cx.notify(); }
+  }
+
   askCard(t) {
     const ask = this.ask, call = ask.cut && this.call?.command ? this.call : null;
     const title = call ? "Bash command" : ask.title, about = call ? call.description : ask.about;
@@ -1896,8 +2008,9 @@ export default class Chat extends View {
       .on_key_down((e, cx) => {
         const m = e.modifiers;
         if (!KEYS.includes(e.key) && !(e.key_char && !m.control && !m.alt && !m.platform)) return;
-        run("terminal.send_key", { terminal: props()?.terminal, keys: e.keystroke });
         cx.stop_propagation();
+        if (this.session?.agent === "codex") return this.codexKey(e.key, cx);
+        run("terminal.send_key", { terminal: props()?.terminal, keys: e.keystroke });
       })
       .when(Boolean(title || about), (el) => el.child(v_flex().gap(2)
         .when(Boolean(title), (el) => el.child(div().text_size(13).text_color(t.dim).child(title)))
@@ -1948,7 +2061,7 @@ export default class Chat extends View {
   imageData(row) {
     const ext = (row.media ?? "image/png").split("/")[1].replace("jpeg", "jpg");
     const s = this.session;
-    const name = `img-${hash(row.data || `${s?.path}:${row.ref}`)}.${ext}`;
+    const name = `img-${hash(row.id || row.data || `${s?.path}:${row.ref}`)}.${ext}`;
     return this.asset(name, async () => {
       const rel = `cache/chat/${name}`;
       if (!(await exists(`${appHome()}/${rel}`))) {
@@ -2430,13 +2543,13 @@ export default class Chat extends View {
           .child(name).on_click((_e, cx) => this.setShow(kind, look, cx))))))]));
   }
 
-  cmdKey() { const s = this.session; return `${s?.machine ?? ""}:${s?.cwd ?? home()}`; }
+  cmdKey() { const s = this.session; return `${s?.agent ? `${s.agent}:` : ""}${s?.machine ?? ""}:${s?.cwd ?? home()}`; }
 
   // The agent's commands in this session's folder: as last listed there, until it lists them again.
-  commands() { return (this.cmds ??= new Map()).get(this.cmdKey()) ?? SLASH.claude.terminal; }
+  commands() { return (this.cmds ??= new Map()).get(this.cmdKey()) ?? SLASH[this.session?.agent ?? "claude"].terminal; }
 
   loadCommands() {
-    const key = this.cmdKey(), s = this.session, src = SLASH.claude, file = `${CACHE}/commands-${hash(key)}.json`;
+    const key = this.cmdKey(), s = this.session, src = SLASH[s?.agent ?? "claude"], file = `${CACHE}/commands-${hash(key)}.json`;
     if ((this.cmds ??= new Map()).has(key)) return;
     const set = (list) => {
       const names = new Set(list.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
@@ -2444,6 +2557,7 @@ export default class Chat extends View {
       this.drawSoon();
     };
     this.cmds.set(key, src.terminal);
+    if (!src.ask) return;
     let fresh = false;
     readFile(file, "utf8").then((text) => { if (!fresh) set(JSON.parse(text)); }).catch(() => {});
     sh(s?.machine, src.ask, [s?.cwd ?? home()], { timeout: 30000 }).then((r) => {
