@@ -212,3 +212,11 @@ def test_messages_still_waiting_stay_when_another_lands(chat):
     c.append(queued("one"))
     c.wait(500)
     assert c.probe()["pending"] == ["two", "three"]
+
+
+def test_enter_amid_the_text_sends_it_unbroken(chat):
+    c = quitting(chat)
+    c.type("hello")
+    c.keys("left left enter")
+    p = c.probe()
+    assert (p["pending"], p["input"]) == (["hello"], "")

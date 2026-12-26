@@ -625,7 +625,6 @@ export default class Chat extends View {
     this.askFocus = cx.focus_handle();
     this.input = TextareaState.new({ placeholder: "Message Claude…" });
     this.input.set_auto_grow(1, 8);
-    this.input.on("submit", (_e, cx) => this.send(cx));
     // The thumbnails over the input follow its tokens: one deleted takes its image away.
     this.input.on("change", (_e, cx) => {
       const ids = this.input.tokens().map((s) => s.token.id).join();
@@ -641,7 +640,6 @@ export default class Chat extends View {
     this.input.on("blur", () => { this.inputFocused = false; });
     this.findInput = InputState.new({ placeholder: "Find…" });
     this.findInput.on("change", (_e, cx) => this.search(cx));
-    this.findInput.on("submit", (_e, cx) => this.findUp(cx));
     this.findInput.on("focus", () => { this.finding = true; });
     this.findInput.on("blur", () => { this.finding = false; });
     // Holds the whole chat: an edit's selection stays drawn while the keyboard is in the input.
@@ -668,8 +666,8 @@ export default class Chat extends View {
     if (panes().find((p) => p.pane === props()?.pane)?.view === "chat") this.takeDraft(props()?.terminal, cx);
     if (!BOUND) {
       BOUND = true;
-      cx.bind_keys([{ keystroke: "tab", action: "chat_tab", context: "ChatView > Input" }]);
-      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-f", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
+      cx.bind_keys(["tab", "enter"].map((k) => ({ keystroke: k, action: `chat_${k}`, context: "Chat > Input" })));
+      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-f", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["Chat > Input", "Chat"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
@@ -1750,12 +1748,15 @@ export default class Chat extends View {
     const empty = !this.session ? "No terminal here"
       : this.error ?? (!rows.length ? "…" : null);
     const anchor = this.restore ?? this.target;
-    return v_flex().id("chat").key_context("ChatView").track_focus(this.focus).size_full()
+    return v_flex().id("chat").key_context("Chat").track_focus(this.focus).size_full()
       .on_drop((e, cx) => this.drop(e.paths, cx))
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
-      .on_action("chat_escape", (_e, cx) => { if (this.find) this.closeFind(cx); else if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => { if (!this.finding) this.complete(cx); }).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_escape", (_e, cx) => { if (this.find) this.closeFind(cx); else if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab"))
+      // The input's own Enter would first break the line at the cursor.
+      .on_action("chat_enter", (_e, cx) => { if (this.finding) this.findUp(cx); else this.send(cx); })
+      .on_action("chat_tab", (_e, cx) => { if (!this.finding) this.complete(cx); }).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
       .on_action("chat_ctrl-f", (_e, cx) => this.openFind(cx))
       // The terminal's paste key, which dictation tools press: what it pastes is a message, not Claude's.
       .on_action("chat_ctrl-shift-v", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) (this.finding ? this.findInput : this.input).replace(text); })

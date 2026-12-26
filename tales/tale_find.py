@@ -179,3 +179,13 @@ def test_a_hidden_chat_does_not_bring_rows(chat):
     soon = c.probe()["first"]
     c.wait(2000)
     assert (soon > 0, c.probe()["first"]) == (True, soon)
+
+
+def test_enter_in_the_search_goes_up_and_is_no_command_of_herdrs(chat):
+    c = chat(session(*FAR, done()))
+    c.keys("ctrl-f")
+    c.type("needle")
+    c.ran.clear()
+    first = c.probe()["hit"]
+    c.keys("enter")
+    assert (c.probe()["hit"][0] < first[0], c.ran) == (True, [])
