@@ -110,5 +110,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 
 ## The image viewer (`mods/chat-image`)
 
-42. Over the whole app, the image fit to the window: Left/Right step through all the chat's images (not only the last
+42. Over the whole app, the image at 100% (a pixel of it is a pixel of the screen), or smaller to fit the window; the
+    scale shows beside the count unless it is 100%. `1` is 100%, `0` goes back to how it opened. Right-click has a menu: Copy image (Ctrl+C; as PNG, whatever it is),
+    Save as… (Ctrl+S), Copy path.  Left/Right step through all the chat's images (not only the last
     answer's), +/- and a pinch or Ctrl+scroll zoom around the pointer, which stays where it points.

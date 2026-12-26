@@ -1,4 +1,5 @@
 """Claude Code transcript records, the few kinds the chat reads, for tales to write as a session would."""
+import base64
 import itertools
 
 _ids = itertools.count(1)
@@ -6,6 +7,18 @@ _ids = itertools.count(1)
 
 def user(text):
     return [{"type": "user", "message": {"role": "user", "content": text}}]
+
+
+def user_with_image(text, file):
+    data = base64.b64encode(file.read_bytes()).decode()
+    return [{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text},
+             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}}]
+
+
+def queued(text, file=None):
+    """Sent while Claude works: recorded as it is taken in."""
+    prompt = user_with_image(text, file)[0]["message"]["content"] if file else text
+    return [{"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": "human"}}}]
 
 
 def say(text):

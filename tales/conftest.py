@@ -11,6 +11,7 @@ from PIL import Image
 
 HERDR = Path(os.environ.get("TALES_HERDR", "~/projects/herdr-app")).expanduser()
 MOD = Path(os.environ.get("TALES_MOD", Path(__file__).parent.parent / "mods/chat")).resolve()
+VIEWER = Path(os.environ.get("TALES_VIEWER", Path(__file__).parent.parent / "mods/chat-image")).resolve()
 # The person's settings and themes, so it draws as their window does.
 LOOK = Path(os.environ.get("TALES_LOOK", "~/.config/herdr-app")).expanduser()
 CWD = "/home/someone/proj"
@@ -27,11 +28,12 @@ def harness():
 class Chat:
     """One chat showing a transcript the tale writes. Coordinates are window pixels; shots are twice that."""
 
-    def __init__(self, harness, dir, records, size, props):
+    def __init__(self, harness, dir, records, size, props, mod=MOD, images={}):
         self.ran = []  # [command, args] the mod ran, in order
         self.dir, self.n = dir, 0
         self.home = dir / "home"
         (self.home / "cache/chat").mkdir(parents=True)
+        for name, img in images.items(): img.save(self.home / "cache/chat" / name)
         for f in ["settings.json", "themes"]:
             src = LOOK / f
             if src.is_dir(): shutil.copytree(src, self.home / f)
@@ -43,8 +45,27 @@ class Chat:
         self.transcript.write_text("")
         self.append(records)
         props = {"transcript": str(self.transcript), "cwd": CWD, **props}
-        env = {**os.environ, "HERDR_APP_HOME": str(self.home), "HERDR_SHOT_MOD": str(MOD),
+        env = {**os.environ, "HERDR_APP_HOME": str(self.home), "HERDR_SHOT_MOD": str(mod),
                "HERDR_SHOT_PROPS": json.dumps(props), "HERDR_SHOT_SIZE": "%dx%d" % size}
+        # A message sent goes nowhere: the person's own terminals are a real `hc` away.
+        (dir / "bin").mkdir()
+        (dir / "bin/hc").write_text("#!/bin/sh\n")
+        (dir / "bin/hc").chmod(0o755)
+        # The agent asked for its commands.
+        listed = [{"name": "compact", "description": "Free up context"}, {"name": "clear", "description": "Start over", "aliases": ["new"]},
+                  {"name": "rename", "description": "Rename the current conversation", "aliases": ["name"]},
+                  {"name": "code-review", "description": "Review the current diff " * 20}]
+        (dir / "bin/claude").write_text("#!/bin/sh\ncat > /dev/null; echo '%s'\n" % json.dumps(
+            {"type": "control_response", "response": {"response": {"commands": listed}}}))
+        (dir / "bin/claude").chmod(0o755)
+        # An image copied lands in a file, not in the clipboard of whoever is at the machine.
+        self.copied = dir / "copied"
+        (dir / "bin/wl-copy").write_text(f'#!/bin/sh\necho "$@" > {self.copied}.args; cat > {self.copied}\n')
+        (dir / "bin/wl-copy").chmod(0o755)
+        self.saves = dir / "saves"
+        self.saves.mkdir()
+        env["HERDR_SHOT_SAVE"] = str(self.saves)
+        env["PATH"] = f"{dir / 'bin'}:{env['PATH']}"
         self.p = subprocess.Popen([harness, "mods::shot::shot", "--exact", "--ignored", "--nocapture"], env=env, cwd=HERDR,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.wait(1500)
@@ -70,12 +91,14 @@ class Chat:
     # Acting
     def wait(self, ms=300): self.step("wait", ms)
     def click(self, x, y, clicks=1): self.step("click", x, y, clicks); self.wait(100)
+    def rightclick(self, x, y): self.step("rightclick", x, y); self.wait(100)
     def drag(self, a, b): self.step("drag", *a, *b); self.wait(100)
+    def drop(self, x, y, *files): self.step("drop", x, y, [str(f) for f in files]); self.wait(100)
     def wheel(self, x, y, dy): self.step("wheel", x, y, dy); self.wait(100)
     def keys(self, keys): self.step("keys", keys); self.wait(100)
     def type(self, text): self.keys(" ".join("space" if c == " " else c for c in text))
     def resize(self, w, h): self.step("resize", w, h); self.wait(300)
-    def restart(self): self.step("restart"); self.wait(1500); self.step("command", "focus"); self.wait(100)
+    def restart(self, *size): self.step("restart", *size); self.wait(1500); self.step("command", "focus"); self.wait(100)
 
     def append(self, records):
         with self.transcript.open("a") as f:
@@ -111,6 +134,20 @@ def chat(harness, tmp_path, request):
     for c in made: c.close()
     # Shots stay for a failed tale, to look at.
     if not getattr(request.node, "failed", False): shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+@pytest.fixture
+def viewer(harness, tmp_path):
+    """The image viewer over a window, showing PIL images; "0.png", "1.png"… in the app's cache."""
+    made = []
+
+    def make(*images, size=(700, 500)):
+        list = [{"path": f"cache/chat/{i}.png", "w": img.width, "h": img.height} for i, img in enumerate(images)]
+        c = Chat(harness, tmp_path / f"v{len(made)}", [], size, {"list": list, "i": 0}, VIEWER, {f"{i}.png": img for i, img in enumerate(images)})
+        made.append(c)
+        return c
+    yield make
+    for c in made: c.close()
 
 
 @pytest.hookimpl(wrapper=True)

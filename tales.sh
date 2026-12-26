@@ -9,5 +9,8 @@ remote=.cache/herdr-tales
 on "mkdir -p $remote/look && { [ -x $remote/venv/bin/python ] || { python3 -m venv --system-site-packages $remote/venv && $remote/venv/bin/pip install -q pytest-xdist; }; }"
 rsync -a --delete ~/.config/herdr-app/settings.json ~/.config/herdr-app/themes "$(at $remote/look/)"
 rsync -a --delete "$mod/" "$(at $remote/mod/)"
+# A copy's own viewer beside it goes with it.
+viewer=$(dirname "$mod")/chat-image; [ -d "$viewer" ] || viewer=$here/mods/chat-image
+rsync -a --delete "$viewer/" "$(at $remote/viewer/)"
 rsync -a --delete --exclude __pycache__ "$here/tales/" "$(at $remote/tales/)"
-on "cd $remote/tales && TALES_MOD=\$HOME/$remote/mod TALES_LOOK=\$HOME/$remote/look ../venv/bin/python -m pytest -n 8 --basetemp=\$HOME/$remote/tmp $(printf '%q ' "$@")"
+on "cd $remote/tales && TALES_MOD=\$HOME/$remote/mod TALES_VIEWER=\$HOME/$remote/viewer TALES_LOOK=\$HOME/$remote/look ../venv/bin/python -m pytest -n 8 --basetemp=\$HOME/$remote/tmp $(printf '%q ' "$@")"

@@ -631,8 +631,12 @@ declare module "gpui-kit" {
      * renderable in GPUI — that is how a retained nested view is mounted. One
      * entity may appear once per parent snapshot; a second mount in the same
      * description is refused before any of it is published.
+     *
+     * `keep` draws the entity as it was, without laying it out, until it is
+     * notified: for the rows of a long list. Its width comes from its root's
+     * style and the container, not from its contents.
      */
-    child<Self extends Element>(this: Self, child: Element | Entity | string | number | boolean): Self;
+    child<Self extends Element>(this: Self, child: Element | Entity | string | number | boolean, opts?: { keep?: boolean }): Self;
     /** Adds several children, in order. */
     children<Self extends Element>(this: Self, children: Iterable<Element | Entity | string | number | boolean>): Self;
     /**
@@ -20547,6 +20551,8 @@ declare module "gpui-kit" {
     rem_size(): number;
     /** `Window::line_height`, in pixels. */
     line_height(): number;
+    /** `Window::scale_factor`: the screen's own pixels in one window pixel. */
+    scale_factor(): number;
     /** `Window::viewport_size`: the drawable area, in pixels. */
     viewport_size(): Size;
     /** `Window::bounds`: where the window is on screen, and how big. */
@@ -21408,6 +21414,12 @@ declare module "gpui-base" {
     /** While on, every layout leaves the area at its end, in the same frame: content that grows or
      * reflows never shows it short of the bottom. Turn it off when the person scrolls away. */
     stick_to_bottom(on: boolean): void;
+    /** While on, a zoom or a new width leaves what is at the top of the area there, in the same frame. */
+    keep_place(on: boolean): void;
+    /** What is at the top, whatever the width: child index and how far down it, inward. With `keep_place`. */
+    place(): [number, number][] | null;
+    /** Brings a `place()` back to the top in the next layout. */
+    go_to_place(place: [number, number][]): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
@@ -22425,6 +22437,11 @@ declare module "herdr" {
    *  `prompt`: the confirm button's text (default "Open"). `multiple`: allow several files
    *  (default false). */
   export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
+
+  /** Opens the system's save dialog (this machine). Resolves with the path to write to, which the
+   *  dialog has asked about if it is taken, or null when the person cancels. Writes nothing itself.
+   *  `name`: the name offered. `folder`: where it opens (default the home folder). */
+  export function pickNewFile(options?: { name?: string; folder?: string }): Promise<string | null>;
 
   /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
    *  file (absolute, or relative to ~/.config/herdr-app). */
