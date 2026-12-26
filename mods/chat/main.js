@@ -164,6 +164,11 @@ function editHead({ file, hunks, content, shell }, cwd) {
   const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
   return [shell ? [`${shell} `, path, ""] : ["Update(", path, ")"], null, n("+"), n("-")];
 }
+// How each kind of diff shows: "diff", "head" (its header line, opened by a click) or "hide". Kept by Herdr for every chat.
+const DIFFS = "chat.diffs", SHOW = { edit: "diff", write: "diff", shell: "diff", outside: "diff" }, STRICT = ["diff", "head", "hide"];
+const KINDS = [["edit", "Claude's edits"], ["write", "New files"], ["shell", "By commands"], ["outside", "Outside the project"]];
+const LOOKS = [["diff", "Diff"], ["head", "Header"], ["hide", "Hide"]];
+const diffsShown = () => ({ ...SHOW, ...herdr.shared(DIFFS) });
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
 const withLines = (row, full) => Object.assign(row, { full, lines: editLines(row, full) });
 // How many lines an edit draws folded, without working them out: rows weigh this much whether drawn yet or opened.
@@ -652,6 +657,7 @@ export default class Chat extends View {
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
+      this.applyShows(cx);
       if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
       if (this.dirty) {
         this.dirty--;
@@ -901,6 +907,9 @@ export default class Chat extends View {
       cx.notify();
     }
   }
+
+  // An edit opened by a click weighs as it was folded: opening one never drops rows above it.
+  weight(row) { return ({ diff: 1 + (row.size ?? 0), head: 1, hide: 0 })[row.open ? "head" : this.look(row)]; }
 
   // Back at the end, the answer to one's own message is followed again while the message is still on screen.
   atEnd(y) {
@@ -1301,17 +1310,20 @@ export default class Chat extends View {
       lines: shown.flatMap((l, k) => l.kind === "+" || l.kind === "-" ? [[k, diffColor(l.kind).line]] : []), fills });
   }
 
-  edit(id, row, t) {
-    const [[before, path, after], sum, add, del] = editHead(row, this.session?.cwd), more = row.lines.find((l) => l.more);
+  edit(id, row, t, i) {
+    const [[before, path, after], sum, add, del] = editHead(row, this.session?.cwd), whole = this.look(row) === "diff";
+    const lines = row.lines ?? [], more = lines.find((l) => l.more);
     // The file opens at the extract's first line, as a file link in a message does, and reads as the rest of the line.
     // A removed line's number is the old file's.
-    const at = (row.lines.find((l) => l.n != null && l.kind !== "-") ?? row.lines.find((l) => l.n != null))?.n;
+    const at = (lines.find((l) => l.n != null && l.kind !== "-") ?? lines.find((l) => l.n != null))?.n ?? row.hunks?.[0]?.newStart;
     const name = h_flex().child(before).child(div().id(`${id}-file`).cursor_pointer()
       .child(path).on_click(() => this.openLink(`file://${encodeURI(row.file)}${at ? `:${at}` : ""}`))).child(after);
     return v_flex().text_size(13)
       .child(h_flex().gap(8).child(name).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
-        .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`))))
-      .child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg)
+        .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`)))
+        .when(row.open || !whole, (e) => e.child(div().id(`${id}-open`).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).child(row.open ? "hide" : "show")
+          .on_click((_e, cx) => { this.stick = false; row.open = !row.open; this.syncViews(cx, i); cx.notify(); }))))
+      .when(whole, (el) => el.child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg)
         .when(Boolean(row.ed), (e) => e.child(Editor.new(row.ed).bg(CODE.bg).text_color(CODE.fg).border_0()))
         // A host before read-only editors could be laid over: plain lines.
         .when(!row.ed, (e) => e.font_family(settings().font_family ?? "JetBrains Mono").children(row.lines.filter((l) => !l.more).map((l) =>
@@ -1319,7 +1331,7 @@ export default class Chat extends View {
         .when(Boolean(more), (e) => e.child(div().id(`${id}-more`).pl(16).text_color(CODE.dim).cursor_pointer().hover((s) => s.text_color(CODE.fg))
           .font_family(settings().font_family ?? "JetBrains Mono").child(more.text)
           // Opening it keeps the reader where they are rather than following the bottom.
-          .on_click((_e, cx) => { this.stick = false; withLines(row, !row.full); if (row.ed) this.editorOf(row); cx.notify(); }))));
+          .on_click((_e, cx) => { this.stick = false; withLines(row, !row.full); if (row.ed) this.editorOf(row); cx.notify(); })))));
   }
 
   renderRow(row, i, t, images) {
@@ -1332,7 +1344,7 @@ export default class Chat extends View {
       case "shell":
         return div().text_size(13).child(this.markdown(id, fence(row.text, row.lang)));
       case "edit":
-        return this.edit(id, row, t);
+        return this.edit(id, row, t, i);
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
       case "image":
@@ -1369,16 +1381,63 @@ export default class Chat extends View {
   }
 
   // Rows get their views here, outside render where views can't be made; the last row may have grown since it drew.
+  // How a row shows: an edit as its kind is set, or more tersely as files outside the project are; one opened by a click whole.
+  look(row) {
+    if (row?.kind !== "edit") return "diff";
+    const s = this.shows ??= diffsShown(), cwd = this.session?.cwd;
+    const kind = s[row.shell ? "shell" : row.content != null ? "write" : "edit"];
+    const look = cwd && !row.file.startsWith(cwd + "/") && STRICT.indexOf(s.outside) > STRICT.indexOf(kind) ? s.outside : kind;
+    return look === "head" && row.open ? "diff" : look;
+  }
+
+  // Whether a row has a view: images in a run share the first one's, and tool lines left together by hidden edits do too.
+  head(i) {
+    const row = this.rows[i];
+    if (this.look(row) === "hide") return false;
+    if (row?.kind === "tools") {
+      let k = i - 1; while (this.look(this.rows[k]) === "hide") k--;
+      return this.rows[k]?.kind !== "tools";
+    }
+    return !(row?.kind === "image" && this.rows[i - 1]?.kind === "image");
+  }
+
+  drawn() { return [...this.views.keys()].filter((i) => i >= this.first).sort((a, b) => a - b); }
+
+  setShow(kind, look, cx) { this.refocus(); herdr.setShared(DIFFS, { ...diffsShown(), [kind]: look }); this.applyShows(cx); cx.notify(); }
+
+  // Set here or in another chat: the row being read stays at the top, or the next one shown if it is now hidden.
+  applyShows(cx) {
+    const now = diffsShown();
+    this.shows ??= now;
+    if (JSON.stringify(now) === JSON.stringify(this.shows)) return;
+    const place = this.scroll.place?.();
+    const at = this.drawn()[place?.[1]?.[0]], was = this.look(this.rows[at]);
+    this.shows = now;
+    for (const row of this.rows) row.open = false;
+    this.reflow = { at: Date.now(), rows: this.rows.length };
+    this.syncViews(cx, 0);
+    this.first = this.firstDrawn();
+    if (!this.stick && at != null && this.scroll.go_to_place) {
+      const same = this.look(this.rows[at]) === was, rows = this.drawn(), k = rows.findIndex((i) => i >= at);
+      // The height remembered would leave a void over fewer rows.
+      this.minH = null;
+      this.scroll.go_to_place([[0, 0], ...(k < 0 ? [[rows.length - 1, 1]] : same && rows[k] === at ? [[k, place[1][1]], ...place.slice(2)] : [[k, 0]])]);
+    }
+    cx.notify();
+  }
+
   syncViews(cx, changed = Infinity) {
-    const first = this.firstDrawn(), head = (i) => !(this.rows[i]?.kind === "image" && this.rows[i - 1]?.kind === "image");
+    const first = this.firstDrawn(), head = (i) => this.head(i);
     while (changed > 0 && !head(changed)) changed--;
     for (const [i, v] of this.views) if (i < first || i >= this.rows.length || !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
     for (let i = first; i < this.rows.length; i++) {
       if (!head(i)) continue;
       const v = this.views.get(i);
       // An edit's lines are worked out once it is drawn: most of a long session's never are.
-      if (this.rows[i].kind === "edit" && !this.rows[i].lines) withLines(this.rows[i]);
-      if (this.rows[i].kind === "edit" && !this.rows[i].ed && herdr.codeColors) this.editorOf(this.rows[i]);
+      const edit = this.rows[i].kind === "edit" && this.look(this.rows[i]) === "diff";
+      if (edit && !this.rows[i].lines) withLines(this.rows[i]);
+      if (!edit && this.rows[i].ed) { this.rows[i].ed.release(); this.rows[i].ed = null; }
+      if (edit && !this.rows[i].ed && herdr.codeColors) this.editorOf(this.rows[i]);
       if (!v) this.views.set(i, cx.new(Row, { chat: this, i }));
       else if (i >= changed) cx.notify(v);
     }
@@ -1400,6 +1459,11 @@ export default class Chat extends View {
     const row = this.rows[i], images = [{ row }];
     if (!row) return div();
     for (let k = i + 1; row.kind === "image" && this.rows[k]?.kind === "image"; k++) images.push({ row: this.rows[k] });
+    if (row.kind === "tools") {
+      const names = [...row.names];
+      for (let k = i + 1; this.rows[k] && !this.head(k) && this.rows[k].kind !== "image"; k++) names.push(...(this.rows[k].names ?? []));
+      return div().w_full().max_w(900).px(24).py(6).child(this.renderRow({ kind: "tools", names }, i, theme(), images));
+    }
     this.drawing = i;
     try { return div().w_full().when(row.kind !== "edit", (e) => e.max_w(900)).px(24).py(6).child(this.renderRow(row, i, theme(), images)); }
     finally { this.drawing = null; }
@@ -1409,8 +1473,7 @@ export default class Chat extends View {
     // Opened at a remembered place, the rows drawn then stay drawn, however many came after.
     if (this.pinned != null && this.pinned < this.rows.length) return this.pinned;
     let k = this.rows.length, w = 0;
-    // An edit opened by a click weighs as it was folded: opening one never drops rows above it.
-    while (k > 0 && (w += 1 + (this.rows[k - 1].size ?? 0)) <= DRAWN) k--;
+    while (k > 0 && (w += this.weight(this.rows[k - 1])) <= DRAWN) k--;
     return Math.min(k, Math.max(0, this.rows.length - 1));
   }
 
@@ -1426,7 +1489,7 @@ export default class Chat extends View {
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
-      .on_action("chat_escape", (_e, cx) => this.interrupt(cx)).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => this.complete(cx)).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_escape", (_e, cx) => { if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => this.complete(cx)).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
       // The terminal's paste key, which dictation tools press: what it pastes is a message, not Claude's.
       .on_action("chat_ctrl-shift-v", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) this.input.replace(text); })
       // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
@@ -1471,8 +1534,30 @@ export default class Chat extends View {
               .child(div().w("32%").flex_none().truncate().child(`/${c.name}${c.aliases?.length ? ` (${c.aliases.join(", ")})` : ""}`))
               .child(div().flex_1().min_w(0).truncate().child(c.description ?? ""))))
             .when(m.length > 10, (d) => d.child(div().px(12).py(2).child(`+${m.length - 10}`)))) : el; })
-          .child(Textarea.new(this.input).w_full().text_size(15)
-            .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text))))));
+          .when(Boolean(this.setting), (el) => el.child(this.settingsBox(t)))
+          .child(h_flex().w_full().items_start().gap(8).child(Textarea.new(this.input).flex_1().min_w(0).text_size(15)
+            .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text)))
+            // As tall as the text's first line, and level with it however many there are.
+            .child(h_flex().id("settings").flex_none().size(24).justify_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Chat settings")
+              .child(svg("mods/workspace-chrome/settings.svg").size(14).text_color(t.dim))
+              // The press on the gear has closed the box already: it doesn't open it again.
+              .on_mouse_down("left", () => { this.shut = Date.now() - (this.shutAt ?? 0) < 50; })
+              .on_click((_e, cx) => { this.setting = !this.setting && !this.shut; this.refocus(); cx.notify(); }))))));
+  }
+
+  settingsBox(t) {
+    const s = this.shows ??= diffsShown();
+    return v_flex().id("settings-box")
+      .on_mouse_down_out((_e, cx) => { this.setting = false; this.shutAt = Date.now(); cx.notify(); })
+      // A press here is not one on the rows under it.
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+      .absolute().right(0).bottom("100%").mb(6).w(360).max_w("100%").p(12).gap(6).rounded(10).border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(13)
+      .child(div().text_color(t.dim).child("Diffs in the chat"))
+      .children(KINDS.map(([kind, label]) => h_flex().h(26).gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().child(label))
+        .child(h_flex().flex_none().rounded(6).bg(t.hover).children(LOOKS.map(([look, name]) => div().id(`show-${kind}-${look}`).w(58).h(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
+          .text_color(s[kind] === look ? t.background : t.dim).when(s[kind] === look, (d) => d.bg(t.accent))
+          .child(name).on_click((_e, cx) => this.setShow(kind, look, cx)))))));
   }
 
   cmdKey() { const s = this.session; return `${s?.machine ?? ""}:${s?.cwd ?? home()}`; }

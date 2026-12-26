@@ -115,6 +115,11 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     commands (its own, skills, custom ones, the project's), each with its aliases
     and what it does, as Claude Code itself lists them; matched from the start of a name, an alias or a word in one; Tab takes the first. Ready for other
     agents than Claude (Codex) to bring their own list. (`mods/chat`)
+47. Settings, a gear at the input's right end, level with its first line: for Claude's edits, new files, files changed by commands, and any of them
+    outside the project folder (the terser of the two wins): the diff, only its header line (`show` opens one), or nothing.
+    One choice for all chats, kept over restarts, applied at once with what is read left in place. Hidden diffs leave
+    no gap, and the tool lines around them join into one. All show by default. It stays open while choosing; Esc or a click outside closes it.
+    (`mods/chat`)
 
 ## The image viewer (`mods/chat-image`)
 
