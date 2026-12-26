@@ -48,6 +48,10 @@ def slim(o, off):
             for k, im in enumerate(images(a.get("prompt"))): im["source"] = {"media_type": (im.get("source") or {}).get("media_type"), "ref": [off, k]}
         return {"type": t, "attachment": {k: a.get(k) for k in ("type", "prompt", "origin")}} if ok else None
     if t == "system" and o.get("subtype") == "turn_duration": return {"type": t, "subtype": "turn_duration"}
+    if t == "queue-operation":
+        c = o.get("content")
+        ok = o.get("operation") in ("enqueue", "popAll") and isinstance(c, str) and not c.startswith("<task-notification>")
+        return {"type": t, "operation": o["operation"], "content": c} if ok else None
     if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
     c = (o.get("message") or {}).get("content")
     for k, im in enumerate(images(c)): im["source"] = {"media_type": (im.get("source") or {}).get("media_type"), "ref": [off, k]}
@@ -214,16 +218,21 @@ function shellRow(s) {
   return text.trim() ? { kind: "shell", text } : "";
 }
 
+const PASTED = /<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g;
+
 function userText(s) {
   const cmd = s.match(/<command-name>([^<]*)<\/command-name>(?:[\s\S]*?<command-args>([^<]*)<\/command-args>)?/);
   if (cmd) return `${cmd[1]} ${cmd[2] ?? ""}`.trim();
   s = s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
   // Claude Code wraps pasted text in tags.
-  s = s.replace(/<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g, "$1");
+  s = s.replace(PASTED, "$1");
   // Lines break where the person broke them, which markdown would run together; a quote ends on its own line.
   s = s.split(/(^```[\s\S]*?^```)/m).map((p, k) => k % 2 ? p : p.replace(/^(>.*)\n(?!>|\n)/gm, "$1\n\n").replace(/([^\n])\n(?=[^\n])/g, "$1  \n")).join("");
   return SKIP_USER.test(s) ? "" : s;
 }
+
+// A message by its words: Claude's records lay it out and number its images in their own way.
+const words = (s) => (userText(s) || s).replace(CHIP, "[Image]").replace(/\s+/g, "");
 
 const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
 const fileName = (p) => baseName(p.replace(/\/+$/, ""));
@@ -617,6 +626,8 @@ export default class Chat extends View {
     this.sent = new Map(); // a pending message → its images, { file, name }
     this.rows = [];
     this.pending = [];
+    this.queued = new Set(); // the pending messages Claude has in its queue
+    this.drafts = new Map(); // a pending message → its input content, for one with tokens
     this.session = null; // { terminal, path, cwd, size }
     this.assets = new Map(); // key → app-relative path, or null while being made
     this.scroll = ScrollHandle.new();
@@ -667,11 +678,13 @@ export default class Chat extends View {
     if (!BOUND) {
       BOUND = true;
       cx.bind_keys(["tab", "enter"].map((k) => ({ keystroke: k, action: `chat_${k}`, context: "Chat > Input" })));
+      cx.bind_keys([{ keystroke: "up", action: "chat_up", context: "Unqueue > Input" }]);
       cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-f", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["Chat > Input", "Chat"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
       this.applyShows(cx);
+      if (this.canUnqueue() !== this.upTakes) cx.notify();
       if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
       if (this.dirty) {
         this.dirty--;
@@ -754,7 +767,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "minH", "pinned", "until"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "assets", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until"]) this[k] = old[k];
     // Editors belong to the copy that made them.
     for (const row of this.rows) row.ed = null;
     this.syncViews(cx);
@@ -864,7 +877,12 @@ export default class Chat extends View {
     if (at === s.size) return;
     s.size = at;
     const before = this.rows.length;
-    for (const line of lines) if (line) try { addRecord(this.rows, JSON.parse(line)); } catch {}
+    const back = [];
+    for (const line of lines) if (line) try {
+      const o = JSON.parse(line);
+      if (o.type === "queue-operation") this.queueChanged(o, back); else addRecord(this.rows, o);
+    } catch {}
+    if (back.length) this.giveBack(back, cx);
     // What is read stays put, but a message of one's own is followed by its answer until it reaches the top.
     if (before && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { this.stick = false; this.unseen = true; this.readAt = Date.now(); }
@@ -891,9 +909,87 @@ export default class Chat extends View {
   // Takes the message a new row shows off the pending ones, by its words: Claude keeps no record of some
   // (a `/model`), and those sent before it go too, or each message after would show twice.
   landed(text) {
-    const words = (s) => (userText(s) || s).replace(CHIP, "[Image]").replace(/\s+/g, "");
     const k = this.pending.findIndex((p) => words(p) === words(text));
-    return this.pending.splice(0, Math.max(k, 0) + 1).at(-1);
+    const gone = this.pending.splice(0, Math.max(k, 0) + 1);
+    for (const p of gone) this.queued.delete(p);
+    return gone.at(-1);
+  }
+
+  queueChanged({ operation, content }, back) {
+    const k = this.pending.findIndex((p) => words(p) === words(content));
+    if (operation === "enqueue") { if (k >= 0) this.queued.add(this.pending[k]); return; }
+    // The history read at the start tells of messages given back long ago; the screen may have told of these, sent again since.
+    if (this.queued.delete(this.pending[k]) || this.popping) back.push(k >= 0 ? this.pending.splice(k, 1)[0] : content.replace(PASTED, "$1"));
+  }
+
+  // Up on the first line takes the queued messages back, as in Claude's prompt. With none queued Claude would open its history.
+  canUnqueue() {
+    if (this.finding || this.popping || !this.pending.some((p) => this.queued.has(p))) return false;
+    const before = this.input.value().slice(0, this.input.selected_range().start);
+    // The input doesn't tell where it wraps: about there.
+    return !before.includes("\n") && before.length * 7.7 < Math.min(900, (this.scroll.viewport_size().width || 900) - 48) - 58;
+  }
+
+  unqueue(cx) {
+    if (!this.canUnqueue()) return;
+    const mine = this.popping = {}, until = Date.now() + 3000;
+    this.key("up");
+    // The screen shows them well before the transcript of another machine is read.
+    const look = (cx) => {
+      if (this.popping !== mine) return;
+      const back = this.unqueuedOnScreen();
+      if (back) { this.pending = this.pending.filter((p) => !back.includes(p)); this.giveBack(back, cx); }
+      else if (Date.now() < until) cx.timer.after(30, look);
+      // Claude took them in just before the key, and it opened the history: Down leaves it.
+      else { this.popping = null; this.key("down"); }
+    };
+    cx.timer.after(30, look);
+  }
+
+  // The queued messages once they are all in Claude's prompt, which folds a long one.
+  unqueuedOnScreen() {
+    const draft = promptBox(this.session?.terminal)?.draft, all = this.pending.filter((p) => this.queued.has(p));
+    if (!draft || !all.length) return null;
+    const re = words(draft).split(/\[Pastedtext#\d+(?:\+\d+lines)?\]/).map((s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("[^]+");
+    return new RegExp(`^${re}$`).test(words(all.join("\n"))) ? all : null;
+  }
+
+  // The messages come back above what is typed here. Their text is this chat's own: Claude's prompt folds a long one.
+  giveBack(texts, cx) {
+    this.popping = null;
+    for (const text of texts) this.queued.delete(text);
+    cx.notify();
+    // Behind its terminal the chat leaves them in Claude's prompt, and takes them as any draft once shown.
+    const p = panesNow().find((p) => p.pane === props()?.pane);
+    if (p && p.view !== "chat") return;
+    // Ctrl-U takes a screen line, then its break; spare ones do nothing.
+    for (let i = texts.reduce((n, s) => n + 2 * s.split("\n").length + s.length / 20, 2); i > 0; i--) this.key("ctrl-u");
+    const typed = this.input.content(), sel = this.input.selected_range(), attached = this.attached;
+    this.input.set_value("");
+    this.attached = [];
+    for (const [k, text] of texts.entries()) {
+      if (k) this.input.replace("\n");
+      const d = this.drafts.get(text);
+      if (d) this.insert(d, d.attached); else this.input.replace(text);
+    }
+    if (!typed.text) return;
+    this.input.replace("\n");
+    const at = this.input.value().length;
+    this.insert(typed, attached);
+    this.input.set_selected_range({ start: at + sel.start, end: at + sel.end });
+  }
+
+  // Images are numbered anew: each message has its own "Image 1".
+  insert({ text, tokens }, attached) {
+    let at = 0;
+    for (const { range, token } of tokens) {
+      if (range.start > at) this.input.replace(text.slice(at, range.start));
+      at = range.end;
+      const a = attached.find((a) => a.id === token.id), n = a?.n ? this.nextImage() : null;
+      if (a) this.attached.push({ ...a, n });
+      this.input.replace_with_token(n ? { ...token, text: `[Image ${n}]`, label: a.name ? token.label : `Image ${n}` } : token);
+    }
+    if (at < text.length) this.input.replace(text.slice(at));
   }
 
   // A page is a viewport-sized placeholder at the new position, revealed like a restored view
@@ -1185,7 +1281,8 @@ export default class Chat extends View {
   send(cx) {
     const text = this.input.value().trim();
     const t = this.session?.terminal;
-    if (!text || !t) return;
+    // Until the queued messages are back Claude's prompt isn't empty: this one would join them there.
+    if (!text || !t || this.popping) return;
     if (this.typing()) {
       run("terminal.paste", { terminal: t, text });
       run("terminal.send_key", { terminal: t, keys: "enter" });
@@ -1194,6 +1291,7 @@ export default class Chat extends View {
     }
     const content = this.input.content();
     const images = content.tokens.flatMap(({ range, token }) => this.attached.filter((a) => a.id === token.id).map((a) => ({ range, a })));
+    if (content.tokens.length) this.drafts.set(text, { ...content, attached: this.attached });
     this.input.set_value("");
     this.attached = [];
     // Shown until Claude writes it to the transcript, which can wait for its turn.
@@ -1748,7 +1846,7 @@ export default class Chat extends View {
     const empty = !this.session ? "No terminal here"
       : this.error ?? (!rows.length ? "…" : null);
     const anchor = this.restore ?? this.target;
-    return v_flex().id("chat").key_context("Chat").track_focus(this.focus).size_full()
+    return v_flex().id("chat").key_context((this.upTakes = this.canUnqueue()) ? "Chat Unqueue" : "Chat").track_focus(this.focus).size_full()
       .on_drop((e, cx) => this.drop(e.paths, cx))
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
@@ -1756,7 +1854,7 @@ export default class Chat extends View {
       .on_action("chat_escape", (_e, cx) => { if (this.find) this.closeFind(cx); else if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab"))
       // The input's own Enter would first break the line at the cursor.
       .on_action("chat_enter", (_e, cx) => { if (this.finding) this.findUp(cx); else this.send(cx); })
-      .on_action("chat_tab", (_e, cx) => { if (!this.finding) this.complete(cx); }).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_up", (_e, cx) => this.unqueue(cx)).on_action("chat_tab", (_e, cx) => { if (!this.finding) this.complete(cx); }).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
       .on_action("chat_ctrl-f", (_e, cx) => this.openFind(cx))
       // The terminal's paste key, which dictation tools press: what it pastes is a message, not Claude's.
       .on_action("chat_ctrl-shift-v", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) (this.finding ? this.findInput : this.input).replace(text); })

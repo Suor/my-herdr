@@ -1,0 +1,201 @@
+"""Taking queued messages back: ../FEATURES.md 51."""
+from PIL import Image
+from records import *
+from tale_input import PANE
+
+LONG = "\n".join(f"line {i}" for i in range(14))
+
+
+def working(chat):
+    c = chat(session(user("go"), say("on it")), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    return c
+
+
+def send(c, *texts):
+    for text in texts:
+        c.type(text)
+        c.keys("enter")
+        c.wait(200)
+        c.append(queue("enqueue", text))
+        c.wait(500)
+    c.ran.clear()
+
+
+def keys(c): return [a["keys"] for name, a in c.ran if name == "terminal.send_key"]
+
+
+def test_up_takes_all_queued_messages_back(chat):
+    c = working(chat)
+    send(c, "one", "two words")
+    c.keys("up")
+    asked = keys(c)
+    c.append(queue("popAll", "one", "two words"))
+    c.wait(500)
+    p = c.probe()
+    # Claude's own prompt, which got them, is emptied.
+    assert (asked, p["input"], p["sel"], p["pending"], set(keys(c)[1:])) == (["up"], "one\ntwo words", {"start": 13, "end": 13}, [], {"ctrl-u"})
+
+
+def test_what_is_typed_stays_after_the_messages_with_its_cursor(chat):
+    c = working(chat)
+    send(c, "one")
+    c.type("mine")
+    c.keys("left up")
+    c.append(queue("popAll", "one"))
+    c.wait(500)
+    p = c.probe()
+    assert (p["input"], p["sel"]) == ("one\nmine", {"start": 7, "end": 7})
+
+
+def test_up_below_the_first_line_only_moves_the_cursor(chat):
+    c = working(chat)
+    send(c, "one")
+    c.type("a")
+    c.keys("shift-enter")
+    c.type("b")
+    c.keys("up")
+    moved = keys(c), c.probe()["sel"]
+    c.keys("up")
+    assert (moved, keys(c)) == (([], {"start": 1, "end": 1}), ["up"])
+
+
+def test_up_with_nothing_queued_is_not_claudes(chat):
+    c = working(chat)
+    c.type("/model")  # Claude runs it at once and keeps no record
+    c.keys("enter")
+    c.wait(500)
+    c.ran.clear()
+    c.keys("up")
+    assert (keys(c), c.probe()["pending"]) == ([], ["/model"])
+
+
+def test_a_message_taken_in_before_up_got_there_leaves_claudes_prompt_empty(chat):
+    c = working(chat)
+    send(c, "one")
+    c.keys("up")
+    c.append(queued("one"))
+    c.wait(3500)
+    p = c.probe()
+    assert (keys(c), p["input"], p["pending"]) == (["up", "down"], "", [])
+
+
+def test_a_message_sent_again_is_not_taken_for_a_queued_one(chat):
+    c = working(chat)
+    send(c, "one")
+    c.append(queued("one"))
+    c.wait(500)
+    c.type("one")
+    c.keys("enter")
+    c.wait(300)
+    c.ran.clear()
+    c.keys("up")
+    assert (keys(c), c.probe()["pending"]) == ([], ["one"])
+
+
+def test_the_messages_are_back_as_soon_as_claudes_prompt_shows_them(chat):
+    c = working(chat)
+    send(c, "one", "two words")
+    rule = "─" * 60
+    c.step("screen", "t1", [rule, "❯ one", "  two words", rule])
+    c.keys("up")
+    c.wait(100)
+    p = c.probe()
+    # The transcript tells of it later, when the same words may be on their way again.
+    c.keys("enter")
+    c.append(queue("popAll", "one", "two words"))
+    c.wait(500)
+    q = c.probe()
+    assert (p["input"], p["pending"], q["input"], q["pending"]) == ("one\ntwo words", [], "", ["one\ntwo words"])
+
+
+def test_a_long_message_folded_in_claudes_prompt_comes_back_whole(chat):
+    c = working(chat)
+    c.type("a (b) [c]")
+    c.keys("shift-enter")
+    c.type("d")
+    c.keys("enter")
+    c.wait(300)
+    c.append(queue("enqueue", "a (b) [c]\nd"))
+    send(c, "two")
+    rule = "─" * 60
+    c.step("screen", "t1", [rule, "❯ [Pasted text #1 +1 lines]", "  two", rule])
+    c.keys("up")
+    c.wait(100)
+    assert c.probe()["input"] == "a (b) [c]\nd\ntwo"
+
+
+def test_up_and_down_move_the_cursor_with_nothing_queued(chat):
+    c = working(chat)
+    c.type("ab")
+    c.keys("shift-enter")
+    c.type("cd")
+    c.ran.clear()
+    c.keys("up")
+    up = c.probe()["sel"]
+    c.keys("up down")
+    assert (up, c.probe()["sel"], c.ran) == ({"start": 2, "end": 2}, {"start": 5, "end": 5}, [])
+
+
+def test_enter_waits_for_the_messages_to_be_back(chat):
+    c = working(chat)
+    send(c, "one")
+    c.type("mine")
+    c.keys("up enter")
+    kept = c.probe()["input"]
+    c.append(queue("popAll", "one"))
+    c.wait(500)
+    c.keys("enter")
+    assert (kept, c.probe()["pending"]) == ("mine", ["one\nmine"])
+
+
+def test_a_long_message_comes_back_as_it_was_typed(chat):
+    c = working(chat)
+    for i, line in enumerate(LONG.split("\n")):
+        if i: c.keys("shift-enter")
+        c.type(line)
+    c.keys("enter")
+    c.wait(300)
+    c.append(queue("enqueue", f'<pasted_content id="4b47">\n{LONG}\n</pasted_content id="4b47">'))
+    c.wait(500)
+    c.keys("up")
+    c.append(queue("popAll", f'<pasted_content id="4b47">\n{LONG}\n</pasted_content id="4b47">'))
+    c.wait(500)
+    assert c.probe()["input"] == LONG
+
+
+def test_images_come_back_with_their_messages_and_are_sent_again(chat, tmp_path):
+    c = working(chat)
+    files = []
+    for name in "pink", "blue":
+        files.append(tmp_path / f"{name}.png")
+        Image.new("RGB", (60, 60), name).save(files[-1])
+        c.type(name[0])
+        c.drop(350, 100, files[-1])
+        c.keys("enter")
+        c.wait(1000)
+        c.append(queue("enqueue", f"{name[0]} [Image #1]"))
+        c.wait(500)
+    c.keys("up")
+    c.append(queue("popAll", "p [Image #1]", "b [Image #2]"))
+    c.wait(500)
+    p = c.probe()
+    c.ran.clear()
+    c.keys("enter")
+    c.wait(1500)
+    sent = [a["text"] for name, a in c.ran if name == "terminal.paste"]
+    assert (p["input"], p["labels"], [t.strip() for t in sent if t.strip()]) == (
+        "p [Image 1] \nb [Image 2] ", ["pink.png", "blue.png"], ["p", str(files[0]), "b", str(files[1])])
+
+
+def test_the_messages_are_not_given_back_twice(chat):
+    c = working(chat)
+    send(c, "one")
+    c.keys("up")
+    c.append(queue("popAll", "one"))
+    c.wait(500)
+    c.keys("ctrl-a backspace")
+    c.wait(300)
+    c.restart()
+    assert c.probe()["input"] == ""

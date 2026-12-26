@@ -30,6 +30,9 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 8. Mermaid diagrams are drawn, with nothing to install.
 9. The person's messages read as in ChatGPT: a bubble on the right; line breaks and `>` quotes as typed, also while
    the message is still queued. Each shows once: sent while Claude works, with an image or not, or after a command Claude keeps no record of.
+51. Up on the first line of the input takes the queued messages back into it, all of them, one per line, as in Claude's
+    prompt: above what is typed there, a long one in full, images and files still in place. With nothing queued Up
+    only moves the cursor.
 10. A message shows its pasted images as the input did: thumbnails above the text, and each `[Image N]` in it a chip
     like the input's token: a rounded pill, padded the same on all sides, never broken across lines.
     An image dropped from a file goes by its file name instead of "Image N", after a restart too.

@@ -21,6 +21,11 @@ def queued(text, file=None):
     return [{"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": "human"}}}]
 
 
+def queue(operation, *texts):
+    """Claude's queue as it tells of it: "enqueue" a message, "popAll" as Up takes them back."""
+    return [{"type": "queue-operation", "operation": operation, "content": t} for t in texts]
+
+
 def say(text):
     return [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}]
 
