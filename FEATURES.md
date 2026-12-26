@@ -32,6 +32,10 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
    the message is still queued. Each shows once: sent while Claude works, with an image or not, or after a command Claude keeps no record of.
 10. A message shows its pasted images as the input did: thumbnails above the text, and each `[Image N]` in it a chip
     like the input's token: a rounded pill, padded the same on all sides, never broken across lines.
+    An image dropped from a file goes by its file name instead of "Image N", after a restart too.
+46. A file path in a message, dropped or typed, is a chip with the file name that opens the file, and the file shows
+    over the text: an image as its thumbnail, any other as a sheet with its extension. A message naming more than
+    eight files is a pasted log and stays as it is, as do code and things like `/api/users`.
 11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; images a tool read are not shown for it.
 12. Images in Claude's answer show after the paragraph naming them, small and in one row of same-height thumbnails
     (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw.
@@ -68,6 +72,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     terminal at once; the first press shows "Press Ctrl-C again to close the session" over the chat.
 26. A pasted image goes into the text where the cursor was, as a chip with its thumbnail above; deleting the chip
     takes the thumbnail away; sent, it shows without being fetched again. **[t]** for pasting and sending.
+45. Files dropped anywhere on the chat go into the text where the cursor was, each a chip with the file name and its
+    thumbnail or sheet above. Claude gets the path: an image's becomes its image, any other stays text.
 27. Claude's dialogs (permissions, `/model` with Left/Right for effort, its questions) show as cards on their own
     tinted panel, the question standing out from the chat: Up/Down cycle, Enter picks; keys go to the dialog.
 28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart, shown at once:

@@ -156,6 +156,8 @@ const WROTE = 9, DIFF = 20, SHOWN = 200;
 const TAIL = 3000;
 // An image named in a message: "[Image #2]" as Claude records it, "[Image 2]" as the input wrote it.
 const CHIP = /\[Image #?(\d+)\]/g;
+// What Claude takes as an image from its path, and what shows as one here.
+const TAKEN = /\.(png|jpe?g|gif|webp)$/i, PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
 function editHead({ file, hunks, content, shell }, cwd) {
   const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
   if (content != null) return [["Write(", path, ")"], `Wrote ${plural(content.split("\n").length, "line")}`];
@@ -228,6 +230,7 @@ function userText(s) {
 }
 
 const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
+const fileName = (p) => baseName(p.replace(/\/+$/, ""));
 const blocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
 const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
 
@@ -361,6 +364,29 @@ function linkFiles(md, cwd) {
 const IMAGE = /!\[[^\]]*\]\(<?((?:~|\/)[^)>\s]+\.(?:png|jpe?g|gif|webp|svg))>?\)/g;
 // An image file named by its path in a code span: shown too, when the file is there.
 const NAMED_IMAGE = /`([^`\s]*\/[^`\s]+\.(?:png|jpe?g|gif|webp))`/g;
+
+// A path in the person's message, dropped or typed: quoted when it has spaces.
+const NAMED = /(?<=^|\s|(?<!\])\()(?:'((?:~|\/)[^'\n]+)'|"((?:~|\/)[^"\n]+)"|((?:~\/|\/)[^\s'"`)]*[^\s'"`).,;:!?]))/gm;
+// "/api/users" is prose: a path has an extension or starts where files live.
+const isFile = (p) => /^(~|\/(home|tmp|var|etc|usr|opt|mnt|media|run|root|srv))\/./.test(p) || /^\/.*\.\w+(:\d+){0,2}$/.test(p);
+const quoted = (p) => !/[\s'"]/.test(p) ? p : p.includes("'") ? `"${p}"` : `'${p}'`;
+const short = (s, max) => s.length <= max ? s : `${s.slice(0, Math.ceil(max / 2) - 1)}…${s.slice(-Math.floor(max / 2))}`;
+// No-break spaces pad the chip inside its highlight, as the input's token is padded; no-break hyphens keep it on one line.
+const chip = (s) => `\u2060\u00a0${s.replace(/[\\`*_~[\]<>]/g, "\\$&").replace(/ /g, "\u00a0").replace(/-/g, "\u2011")}\u00a0\u2060`;
+
+// The files a message names, each path in it a chip that opens the file.
+function namedFiles(text) {
+  const files = new Set();
+  const md = text.split(/(```[\s\S]*?```|`[^`\n]+`)/).map((part, i) => i % 2 ? part : part.replace(NAMED, (m, a, b, c) => {
+    const path = a ?? b ?? c;
+    if (!isFile(path)) return m;
+    files.add(path);
+    const url = encodeURI(absPath(path)).replace(/[()]/g, (x) => x === "(" ? "%28" : "%29");
+    return `[${chip(short(fileName(path), 40))}](file://${url})`;
+  })).join("");
+  // More is a pasted log or traceback, which reads as it is.
+  return files.size > 8 ? { md: text, files: [] } : { md, files: [...files] };
+}
 
 // Splits markdown around ```mermaid blocks, ![](local image) references and the image rows it names.
 function pieces(md, images = []) {
@@ -549,6 +575,9 @@ workflows Watch, pause or resume workflows`.split("\n").map((l) => {
   },
 };
 const DRAFTS = "drafts";
+// transcript:line offset,index of a dropped image → its file name, which Claude's transcript doesn't keep.
+const NAMES = "image-names";
+const namesAll = () => { try { return JSON.parse(localStorage.getItem(NAMES) ?? "{}"); } catch { return {}; } };
 function draftsAll() { try { return JSON.parse(localStorage.getItem(DRAFTS) ?? "{}"); } catch { return {}; } }
 
 // A row keeps what it drew: the chat's own render only places rows, so a new row or a tick rebuilds no other.
@@ -567,7 +596,7 @@ export default class Chat extends View {
   init(_props, cx) {
     this.views = new Map(); // first row index of a drawn item → its Row
     this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
-    this.sent = new Map(); // a pending message → the files of its pasted images
+    this.sent = new Map(); // a pending message → its images, { file, name }
     this.rows = [];
     this.pending = [];
     this.session = null; // { terminal, path, cwd, size }
@@ -595,7 +624,7 @@ export default class Chat extends View {
     // A pasted image is kept as a file; its token marks where in the text it goes.
     this.attached = [];
     this.input.on("paste_other", (_e, cx) => {
-      const n = this.attached.length + 1, id = `image-${Date.now()}`, file = `${CACHE}/paste-${id}.png`;
+      const n = this.nextImage(), id = `image-${Date.now()}`, file = `${CACHE}/paste-${id}.png`;
       cx.spawn(async (cx) => {
         const r = await exec("sh", ["-c", 'wl-paste --type image/png > "$1"', "_", file]);
         if (r.code !== 0) return notify({ title: "No image pasted", body: r.stderr, level: "error" });
@@ -795,10 +824,18 @@ export default class Chat extends View {
     // What is read stays put, but a message of one's own is followed by its answer until it reaches the top.
     if (before && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { this.stick = false; this.unseen = true; this.readAt = Date.now(); }
+    const names = namesAll();
+    let named = false;
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
-      const files = this.sent.get(this.landed(r.text));
-      for (const [k, p] of (r.pics ?? []).entries()) p.file ??= files?.[k];
+      const sent = this.sent.get(this.landed(r.text));
+      for (const [k, p] of (r.pics ?? []).entries()) {
+        const key = `${s.path}:${p.ref}`;
+        p.file ??= sent?.[k]?.file;
+        if (sent?.[k]?.name) { names[key] = sent[k].name; named = true; }
+        p.name = names[key];
+      }
     }
+    if (named) localStorage.setItem(NAMES, JSON.stringify(Object.fromEntries(Object.entries(names).slice(-500))));
     this.error = null;
     this.syncViews(cx, before - 1);
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
@@ -862,7 +899,7 @@ export default class Chat extends View {
     this.pending.push(text);
     this.mine = this.cap = this.scroll.content_size().height;
     // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
-    if (images.length) this.sent.set(text, images.map(({ a }) => a.file));
+    if (images.length) this.sent.set(text, images.filter(({ a }) => a.n).map(({ a: { file, name } }) => ({ file, name })));
     this.stick = true;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -870,6 +907,22 @@ export default class Chat extends View {
         : await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]).catch((e) => ({ code: 1, stderr: String(e) }));
       if (r.code !== 0) { this.pending.splice(this.pending.indexOf(text), 1); this.input.set_value(text); notify({ title: "Not sent", body: r.stderr || r.stdout, level: "error" }); cx.notify(); }
     });
+  }
+
+  nextImage() { return this.attached.filter((a) => a.n).length + 1; }
+
+  // Dropped files go where the cursor is: an image as a pasted one does, any other as its path.
+  drop(paths, cx) {
+    const before = this.input.value().slice(0, this.input.selected_range().start);
+    if (/\S$/.test(before)) this.input.replace(" ");
+    for (const file of paths) {
+      const id = `file-${Date.now()}-${this.attached.length}`, name = fileName(file), n = TAKEN.test(file) ? this.nextImage() : null;
+      this.attached.push({ id, file, n, name });
+      this.input.replace_with_token({ id, text: n ? `[Image ${n}]` : quoted(file), label: short(name, 40) });
+      this.input.replace(" ");
+    }
+    this.refocus();
+    cx.notify();
   }
 
   // Claude takes an image as its path pasted alone, so text and paths go in turn, then Enter.
@@ -880,9 +933,10 @@ export default class Chat extends View {
       paste(at ? text.slice(at, range.start) : text.slice(0, range.start).trimStart());
       const put = this.session?.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
       if (put && put.code !== 0) return put;
-      paste(put ? JSON.parse(put.stdout).path : a.file);
-      // Claude reads the file before the text after it may land.
-      await cx.sleep(300);
+      const path = put ? JSON.parse(put.stdout).path : a.file;
+      paste(a.n ? path : quoted(path));
+      // Claude reads the image before the text after it may land.
+      if (a.n) await cx.sleep(300);
       at = range.end;
     }
     paste(text.slice(at).trimEnd());
@@ -1097,15 +1151,15 @@ export default class Chat extends View {
     return TextView.markdown(id, linkFiles(md, this.session?.cwd ?? home())).selectable(true).text_size(15)
       .on_link_click((url) => this.openLink(url))
       // As in the terminal: a selection is copied as made, and the keyboard stays with the input.
-      .on_selection_change((sel, cx) => { if (sel) { cx.write_to_clipboard(sel.text); for (const row of this.rows) this.unselect(row); } this.refocus(); });
+      .on_selection_change((sel, cx) => { if (sel) { cx.write_to_clipboard(sel.text.replace(/\u2011/g, "-")); for (const row of this.rows) this.unselect(row); } this.refocus(); });
   }
 
   refocus() { (this.ask && !this.typing() ? this.askFocus : this.input).focus(); }
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), cap: this.cap ?? null, mine: this.mine ?? null,
-      scroll: { y: o, h: v, c }, rows: this.rows.length, first: this.first, pending: this.pending,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), cap: this.cap ?? null, mine: this.mine ?? null,
+      scroll: { y: o, h: v, c }, rows: this.rows.length, first: this.first, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
 
@@ -1162,16 +1216,32 @@ export default class Chat extends View {
       .child(image(a.path).w(a.w * k).h(a.h * k));
   }
 
-  // As the input showed it: the images over the text, each named in it by a chip.
-  bubble(id, text, t, pics = []) {
+  // A file over the text: its thumbnail, or a sheet with its extension; a click opens it.
+  card(id, file, label, t) {
+    const a = PICTURE.test(file) && this.imageFile(file), ext = fileName(file).match(/.\.(\w{1,5})(:\d+){0,2}$/)?.[1];
+    return this.captioned(a !== false ? this.pic(id, a, t, 64)
+      : div().id(id).h(64).min_w(52).px(8).flex().items_center().justify_center().rounded(8).border_1().border_color(t.border).bg(t.raised)
+        .cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openLink(`file://${encodeURI(absPath(file))}`); }).child(ext?.toUpperCase() ?? "file"), label, t);
+  }
+
+  captioned(el, label, t) { return v_flex().gap(2).items_center().text_size(12).text_color(t.dim).child(el).child(short(label, 24)); }
+
+  // As the input showed it: the images and files over the text, each named in it by a chip.
+  bubbleText(text, pics = []) {
     const n = [...text.matchAll(CHIP)].map((m) => m[1]);
-    // No-break spaces pad the chip inside its highlight, as the input's token is padded.
-    const md = quotePasted(text).replace(CHIP, (_m, k) => `\u2060\u00a0Image\u00a0${k}\u00a0\u2060`).replace(SLASH_RE, (m) => `\u2060\u00a0${m}\u00a0\u2060`), view = this.markdown(id, md);
+    const { md: linked, files } = namedFiles(quotePasted(text)), label = (k) => pics[k]?.name ?? `Image ${n[k] ?? k + 1}`;
+    let at = 0;
+    return { md: linked.replace(CHIP, () => chip(short(label(at++), 40))).replace(SLASH_RE, chip), files, label };
+  }
+
+  bubble(id, text, t, pics = []) {
+    const { md, files, label } = this.bubbleText(text, pics), view = this.markdown(id, md);
     const shown = linkFiles(md, this.session?.cwd ?? home());
     for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
     return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")
-      .when(pics.length > 0, (el) => el.child(h_flex().gap(8).children(pics.map((p, k) => v_flex().gap(2).items_center().text_size(12).text_color(t.dim)
-        .child(this.pic(`${id}-pic-${k}`, p.file ? this.imageFile(p.file) : this.imageData(p), t, 64)).child(`Image ${n[k] ?? k + 1}`)))))
+      .when(pics.length + files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(8)
+        .children(pics.map((p, k) => this.captioned(this.pic(`${id}-pic-${k}`, p.file ? this.imageFile(p.file) : this.imageData(p), t, 64), label(k), t)))
+        .children(files.map((f, k) => this.card(`${id}-file-${k}`, f, fileName(f), t)))))
       .child(view));
   }
 
@@ -1248,7 +1318,8 @@ export default class Chat extends View {
   allImages() {
     const out = [];
     for (const row of this.rows.slice(this.firstDrawn())) {
-      const groups = row.kind === "image" ? [[{ row }]] : row.pics ? [row.pics.map((p) => ({ row: p, file: p.file }))]
+      const groups = row.kind === "image" ? [[{ row }]]
+        : row.kind === "user" ? [(row.pics ?? []).map((p) => ({ row: p, file: p.file })), namedFiles(row.text).files.filter((f) => PICTURE.test(f)).map((file) => ({ file }))]
         : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
       for (const g of groups) for (const p of g) { const a = p.file ? this.imageFile(p.file) : this.imageData(p.row); if (a) out.push(a); }
     }
@@ -1315,6 +1386,7 @@ export default class Chat extends View {
       : this.error ?? (!rows.length ? "…" : null);
     const anchor = this.restore ?? this.target;
     return v_flex().id("chat").key_context("ChatView").track_focus(this.focus).size_full()
+      .on_drop((e, cx) => this.drop(e.paths, cx))
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
@@ -1342,7 +1414,7 @@ export default class Chat extends View {
           // above pushes into the room left over, not into the rows on screen.
           .child(v_flex().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
             .map((el) => this.placeRows(el))
-            .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, (this.sent.get(text) ?? []).map((file) => ({ file }))))))
+            .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
             .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
               .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…")))))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
@@ -1416,15 +1488,13 @@ export default class Chat extends View {
     if (first) { this.chipCommand(first.name); cx.notify(); }
   }
 
-  // Images still in the text, numbered as their tokens are.
+  // Files still in the text, named as their tokens are.
   inText() {
     const ids = this.input.tokens().map((s) => s.token.id);
     return this.attached.filter((a) => ids.includes(a.id));
   }
 
   thumbs(t) {
-    return h_flex().gap(8).children(this.inText().map((a) =>
-      v_flex().gap(2).items_center().text_size(12).text_color(t.dim)
-        .child(this.pic(`paste-${a.id}`, this.imageFile(a.file), t, 64)).child(`Image ${a.n}`)));
+    return h_flex().flex_wrap().gap(8).children(this.inText().map((a) => this.card(`paste-${a.id}`, a.file, a.name ?? `Image ${a.n}`, t)));
   }
 }
