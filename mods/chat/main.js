@@ -1,7 +1,7 @@
 // A Claude Code pane drawn as a chat (`pane.view {mod: "chat"}`, props {pane, terminal}):
 // read from its jsonl transcript, typed into its terminal.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState } from "gpui-base";
 import * as herdr from "herdr";
 import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
 import { writeFile, readFile, mkdir, exists } from "fs/promises";
@@ -68,13 +68,6 @@ def slim(o, off):
     if isinstance(r, dict) and isinstance(r.get("bashEditDiff"), dict):
         s["toolUseResult"] = {"bashEditDiff": {"files": r["bashEditDiff"].get("files") or []}}
     return s
-# tail: only the last N lines, found without parsing the rest; the chat draws no more than the end anyway.
-if mode == "tail":
-    offs, at = [], 0
-    for line in f:
-        if not line.endswith(b"\\n"): break
-        offs.append(at); at += len(line)
-    start = offs[-int(sys.argv[4])] if len(offs) > int(sys.argv[4]) else 0
 total = f.seek(0, 2)
 f.seek(start)
 at, out, size = start, [], 0
@@ -152,8 +145,6 @@ function fileLang(file) {
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 // As many lines as Claude's terminal shows: the rest is counted, not drawn.
 const WROTE = 9, DIFF = 20, SHOWN = 200;
-// Transcript lines read when a chat opens: several make one row, and the chat draws ~DRAWN rows at most.
-const TAIL = 3000;
 // An image named in a message: "[Image #2]" as Claude records it, "[Image 2]" as the input wrote it.
 const CHIP = /\[Image #?(\d+)\]/g;
 // What Claude takes as an image from its path, and what shows as one here.
@@ -358,6 +349,15 @@ function quotePasted(md) {
 }
 
 // `path:line` code spans become links; links with a non-web target point at files.
+// What a search looks for: its words in a row, whatever their case and the Markdown marks between them.
+const findRe = (q) => new RegExp(q.trim().split(/\s+/).map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("[*_`~]*\\s+[*_`~]*"), "giu");
+// Its places in a text as [start, end]: a link's address isn't on screen, so it isn't one.
+function findIn(src, re) {
+  const urls = src.includes("](") ? [...src.matchAll(/\]\([^)\s]*\)/g)].map((m) => [m.index, m.index + m[0].length]) : [];
+  return [...src.matchAll(re)].map((m) => [m.index, m.index + m[0].length]).filter(([a, b]) => !urls.some(([x, y]) => a < y && b > x));
+}
+const FOUND = { text: ["#ffd54a80", "#ff8c1acc"], code: ["#7a6200", "#c25700"] };
+
 function linkFiles(md, cwd) {
   const parts = md.split(/(```[\s\S]*?```)/);
   return parts.map((part, i) => i % 2 ? part : part
@@ -500,11 +500,11 @@ function askBox(terminal) {
 // Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
 const POS = "positions", KEEP = 50;
 function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
-function savePos(path, { y, h, c, w, place, first }) {
+function savePos(path, { y, h, c, w, place, first, until }) {
   let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
   const was = all[path];
-  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first) return;
-  all[path] = { y, h, c, w, place, first, at: Date.now() };
+  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until) return;
+  all[path] = { y, h, c, w, place, first, until, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
   localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
 }
@@ -599,7 +599,11 @@ export default class Chat extends View {
   // Following the bottom is the scroll area's own job: it lands there in the frame the rows grow or reflow.
   get stick() { return this._stick; }
   // Held at a message of one's own, the end is reached a page at a time, never by the list on its own.
-  set stick(on) { this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null); }
+  set stick(on) {
+    // The end is the last row's again, not that of an old place looked at.
+    if (on && this.until != null) { this.until = null; this.remake = true; }
+    this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null);
+  }
 
   init(_props, cx) {
     this.views = new Map(); // first row index of a drawn item → its Row
@@ -628,6 +632,11 @@ export default class Chat extends View {
     });
     this.input.on("focus", () => { this.inputFocused = true; });
     this.input.on("blur", () => { this.inputFocused = false; });
+    this.findInput = InputState.new({ placeholder: "Find…" });
+    this.findInput.on("change", (_e, cx) => this.search(cx));
+    this.findInput.on("submit", (_e, cx) => this.findUp(cx));
+    this.findInput.on("focus", () => { this.finding = true; });
+    this.findInput.on("blur", () => { this.finding = false; });
     // Holds the whole chat: an edit's selection stays drawn while the keyboard is in the input.
     this.focus = cx.focus_handle();
     // A pasted image is kept as a file; its token marks where in the text it goes.
@@ -653,7 +662,7 @@ export default class Chat extends View {
     if (!BOUND) {
       BOUND = true;
       cx.bind_keys([{ keystroke: "tab", action: "chat_tab", context: "ChatView > Input" }]);
-      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
+      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-f", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["ChatView > Input", "ChatView"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
@@ -669,7 +678,7 @@ export default class Chat extends View {
       if (!this.restore && this.rows.length && this.shown()) {
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place: this.scroll.place?.() };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
-        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first });
+        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until });
       }
       // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
       const s = this.session;
@@ -680,7 +689,13 @@ export default class Chat extends View {
       // Scrolled down to the very end by wheel: the chat keeps to the end again. Only a scroll counts:
       // new rows not laid out yet leave the end where it was.
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-      if (this.wheeled && !this.stick && !this.restore && !this.target && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
+      // Hidden, or not laid out since the last time, it would seem near its end for ever, and draw the whole session.
+      if (this.slid && (this.slid.o !== o || this.slid.c !== c)) this.slid = null;
+      if (this.follower && !this.slid && !this.stick && !this.restore && !(this.target && Date.now() - this.target.at < 60) && v > 0 && c > v) {
+        if (this.first > 0 && o < v) { this.slide(cx, true); cx.notify(); }
+        else if (this.until != null && o + 2 * v > c) { this.slide(cx); cx.notify(); }
+      }
+      if (this.wheeled && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
       if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; cx.notify(); }
@@ -733,7 +748,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "minH", "pinned"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "assets", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "minH", "pinned", "until"]) this[k] = old[k];
     // Editors belong to the copy that made them.
     for (const row of this.rows) row.ed = null;
     this.syncViews(cx);
@@ -784,7 +799,7 @@ export default class Chat extends View {
   attach(terminal, cx) {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
-    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null;
+    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = null;
     this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
@@ -835,7 +850,7 @@ export default class Chat extends View {
   }
 
   async read(s, cx) {
-    const r = await transcript(s.machine, s.size ? ["rows", s.path, String(s.size)] : ["tail", s.path, "0", String(TAIL)], { timeout: 60000 });
+    const r = await transcript(s.machine, ["rows", s.path, String(s.size)], { timeout: 60000 });
     if (this.session !== s || r.code !== 0) return;
     const [head, ...lines] = r.stdout.split("\n");
     const [at, total] = head.split(" ").map(Number);
@@ -862,7 +877,7 @@ export default class Chat extends View {
     this.error = null;
     this.syncViews(cx, before - 1);
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
-    if (pos && pos.c - pos.y - pos.h > 1) { this.stick = false; this.minH = pos.c; this.pinned = pos.first ?? null; this.syncViews(cx); this.hold(pos, cx); }
+    if (pos && pos.c - pos.y - pos.h > 1) { this.stick = false; this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold(pos, cx); }
     cx.notify();
     if (s.size < total) return this.read(s, cx);
   }
@@ -878,12 +893,13 @@ export default class Chat extends View {
   // A page is a viewport-sized placeholder at the new position, revealed like a restored view
   // (revealing the last row would show the top of a row taller than the view).
   page(dir, cx) {
+    if (dir === Infinity && this.until != null) { this.cap = null; this.unseen = false; this.stick = true; this.syncViews(cx); return cx.notify(); }
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     let y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
     // A message of one's own at the top: the rest of the answer waits below.
     if (this.cap != null && dir === Infinity && y > this.cap) { y = this.cap; this.cap = null; this.unseen = true; }
     if (dir !== Infinity) this.cap = null;
-    if (y >= c - v - 1) this.atEnd(y); else this.stick = false;
+    if (y >= c - v - 1 && this.until == null) this.atEnd(y); else this.stick = false;
     this.target = { y, h: v, at: Date.now() };
     this.scroll.scroll_to_item(1);
     cx.notify();
@@ -908,8 +924,156 @@ export default class Chat extends View {
     }
   }
 
+  // Rows drawn end here: at the last one, or some way below an old place looked at.
+  end() { return Math.min(this.until ?? Infinity, this.rows.length); }
+
   // An edit opened by a click weighs as it was folded: opening one never drops rows above it.
   weight(row) { return ({ diff: 1 + (row.size ?? 0), head: 1, hide: 0 })[row.open ? "head" : this.look(row)]; }
+
+  // The row so much weight above `i`.
+  rowAbove(i, more) {
+    let w = 0;
+    while (i > 0 && (w += this.weight(this.rows[i - 1])) <= more) i--;
+    return i;
+  }
+
+  // Draws rows up to so much weight past `i`.
+  drawPast(i, more) {
+    let k = i + 1, w = 0;
+    while (k < this.rows.length && (w += this.weight(this.rows[k])) <= more) k++;
+    this.until = k < this.rows.length ? k : null;
+    // Pixels remembered among the other rows.
+    this.pinned = this.minH = this.mine = this.cap = null;
+  }
+
+  // Read near an end of the rows drawn, more of them come there and go at the other end: what is read stays put.
+  slide(cx, up) {
+    const place = this.scroll.place?.(), at = this.drawn()[place?.[1]?.[0]];
+    if (at == null) return;
+    if (up) this.drawPast(Math.min(this.rowAbove(this.first, DRAWN / 3), this.first - 1) - 1, DRAWN); else this.drawPast(this.end() - 1, DRAWN / 3);
+    this.target = null;
+    this.slid = { o: this.scroll.offset().y, c: this.scroll.content_size().height, at: Date.now() };
+    this.syncViews(cx);
+    this.first = this.firstDrawn();
+    const k = this.drawn().indexOf(at);
+    if (k >= 0) this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
+  }
+
+  openFind(cx) {
+    this.find ??= { re: null, hit: null, been: [], marked: [], rows: new Map() };
+    this.findInput.focus();
+    this.findInput.set_selected_range({ start: 0, end: this.findInput.value().length });
+    cx.notify();
+  }
+
+  closeFind(cx) {
+    const { marked } = this.find;
+    this.find = null;
+    this.redrawRows(marked, cx);
+    if (this.until == null && this.atBottom()) this.atEnd(this.scroll.offset().y);
+    this.refocus();
+    cx.notify();
+  }
+
+  redrawRows(list, cx) {
+    for (const i of new Set(list)) if (this.views.has(i)) { if (this.rows[i]?.ed) this.editorOf(this.rows[i]); cx.notify(this.views.get(i)); }
+  }
+
+  // A row's texts as they are drawn, by the id they are drawn with.
+  texts(row, i) {
+    const id = `r${i}`, link = (md) => linkFiles(md, this.session?.cwd ?? home());
+    switch (row.kind) {
+      case "user": return [[id, link(this.bubbleText(row.text, row.pics).md)]];
+      case "thinking": return [[id, link(row.text)]];
+      case "shell": return [[id, link(fence(row.text, row.lang))]];
+      case "edit": return this.look(row) === "hide" ? [] : [[id, editLines(row, true).filter((l) => !l.more).map((l) => l.text).join("\n")]];
+      case "text": return pieces(row.text, row.images).flatMap((p, j) => p.md != null ? [[`${id}-${j}`, link(p.md)]] : []);
+      default: return [];
+    }
+  }
+
+  hits(i) {
+    const f = this.find, row = this.rows[i];
+    // Most rows have no such words at all: told by a plain look, a long session is gone through at once.
+    row.low ??= (row.kind === "edit" ? row.content ?? row.hunks.flatMap((h) => h.lines).join("\n") : row.text ?? "").toLowerCase();
+    if (!f.words.every((w) => row.low.includes(w))) return [];
+    if (!f.rows.has(i)) f.rows.set(i, this.texts(row, i).flatMap(([id, src]) => findIn(src, f.re).map(([start, end]) => ({ i, id, start, end, src }))));
+    return f.rows.get(i);
+  }
+
+  search(cx) {
+    const f = this.find, q = this.findInput.value();
+    // An Enter reports a change too.
+    if (!f || f.q === q) return;
+    f.q = q;
+    f.re = q.trim().length > 1 ? findRe(q) : null;
+    f.words = q.toLowerCase().trim().split(/\s+/); f.rows.clear(); f.been = []; f.hit = null; f.none = false;
+    const was = f.marked;
+    f.marked = f.re ? this.drawn().filter((i) => this.hits(i).length) : [];
+    this.redrawRows([...was, ...f.marked], cx);
+    if (f.re) this.findUp(cx);
+    cx.notify();
+  }
+
+  // The next place up; past the first one, again from the end.
+  findUp(cx) {
+    const f = this.find, from = f?.hit;
+    if (!f?.re) return;
+    for (let i = Math.min(from?.i ?? Infinity, this.rows.length - 1); i >= 0; i--) {
+      const all = this.hits(i), at = i === from?.i ? all.findIndex((h) => h.id === from.id && h.start === from.start) : all.length;
+      if (at > 0) { if (from) f.been.push(from); return this.goTo(all[at - 1], cx); }
+    }
+    f.none = true;
+    if (from) { f.been = []; f.hit = null; this.redrawRows([from.i], cx); }
+    cx.notify();
+  }
+
+  findBack(cx) { const hit = this.find?.been.pop(); if (hit) this.goTo(hit, cx); }
+
+  // About how tall a row is, or its text up to a place: enough to bring that place into view before it is laid out.
+  tall(row, src) {
+    const wide = Math.min(900, this.scroll.viewport_size().width || 900) - 48;
+    const lines = (w, h, gap) => (src ?? row.text ?? "").split("\n").reduce((n, l) => n + (l.trim() ? Math.max(1, Math.ceil(l.length * 7.7 / w)) * h : gap), 0);
+    return row.kind === "edit" ? 45 + (src != null ? lines(wide - 60, 19.5, 19.5) : (this.look(row) === "head" ? 0 : row.lines?.length ?? row.size) * 19.5)
+      : row.kind === "user" ? 36 + lines(Math.min(600, wide), 25, 10) : row.kind === "image" ? 240 : 12 + lines(wide, 25, 10);
+  }
+
+  // A third of the way down the view, whichever rows have to be drawn for it.
+  goTo(hit, cx) {
+    const f = this.find, old = f.hit, row = this.rows[hit.i];
+    f.hit = hit; f.none = false;
+    if (row.kind === "edit") {
+      if (this.look(row) === "head") row.open = true;
+      const folded = (row.lines ?? editLines(row)).filter((l) => !l.more).reduce((n, l) => n + l.text.length + 1, 0);
+      if (hit.end >= folded && !row.full) withLines(row, true);
+    }
+    this.stick = false; this.cap = this.minH = this.target = null;
+    if (hit.i < this.first || hit.i >= this.end()) {
+      // Few at first, to be there at once: reading near their ends brings the rest.
+      this.drawPast(hit.i, DRAWN / 6);
+      this.pinned = this.rowAbove(hit.i, DRAWN / 6);
+    }
+    this.syncViews(cx);
+    this.first = this.firstDrawn();
+    const rows = this.drawn();
+    f.marked = rows.filter((i) => this.hits(i).length);
+    this.redrawRows([old?.i, hit.i], cx);
+    let k = rows.indexOf(hit.i), h = this.tall(row), y = h * this.tall(row, hit.src.slice(0, hit.start)) / this.tall(row, hit.src) - this.scroll.viewport_size().height / 3;
+    while (y < 0 && k > 0) { h = this.tall(this.rows[rows[--k]]); y += h; }
+    this.scroll.go_to_place([[0, 0], [k, Math.max(0, Math.min(1, y / h))]]);
+    cx.notify();
+  }
+
+  findBar(t) {
+    const f = this.find;
+    return h_flex().id("find")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+      .absolute().top(8).right(24).w(320).max_w("90%").h(36).px(12).gap(8).items_center().rounded(10)
+      .border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(14)
+      .child(Input.new(this.findInput).flex_1().min_w(0).text_size(14))
+      .when(Boolean(f.none), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(f.marked.length || f.rows.size ? "No more above" : "Not found")))
+      .child(div().id("find-close").flex_none().px(4).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).child("×").on_click((_e, cx) => this.closeFind(cx)));
+  }
 
   // Back at the end, the answer to one's own message is followed again while the message is still on screen.
   atEnd(y) {
@@ -1068,8 +1232,9 @@ export default class Chat extends View {
 
   // Copies the input's selection, and never goes to Claude: someone copying a selection would interrupt it. Esc does.
   ctrlC(cx) {
-    const { start, end } = this.input.selected_range();
-    if (start !== end) return cx.write_to_clipboard(this.input.value().slice(start, end));
+    const input = this.finding ? this.findInput : this.input, { start, end } = input.selected_range();
+    if (start !== end) return cx.write_to_clipboard(input.value().slice(start, end));
+    if (this.finding) return;
     // Twice closes the session, as in Claude's terminal; both go together, the first alone would only interrupt.
     if (this.quitPress("Ctrl-C", cx)) { this.key("ctrl-c"); this.key("ctrl-c"); this.showTerminal(); }
   }
@@ -1193,18 +1358,20 @@ export default class Chat extends View {
   }
 
   markdown(id, md) {
-    return TextView.markdown(id, linkFiles(md, this.session?.cwd ?? home())).selectable(true).text_size(15)
+    const src = linkFiles(md, this.session?.cwd ?? home()), hit = this.find?.hit, view = TextView.markdown(id, src);
+    if (this.find?.re) for (const [a, b] of findIn(src, this.find.re)) view.highlight_range(a, b, FOUND.text[hit?.id === id && hit.start === a ? 1 : 0]);
+    return view.selectable(true).text_size(15)
       .on_link_click((url) => this.openLink(url))
       // As in the terminal: a selection is copied as made, and the keyboard stays with the input.
       .on_selection_change((sel, cx) => { if (sel) { cx.write_to_clipboard(sel.text.replace(/\u2011/g, "-")); for (const row of this.rows) this.unselect(row); } this.refocus(); });
   }
 
-  refocus() { (this.ask && !this.typing() ? this.askFocus : this.input).focus(); }
+  refocus() { if (this.find) this.findInput.focus(); else (this.ask && !this.typing() ? this.askFocus : this.input).focus(); }
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), cap: this.cap ?? null, mine: this.mine ?? null,
-      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
+      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
 
@@ -1306,6 +1473,8 @@ export default class Chat extends View {
       for (const [w, on] of l.parts ?? []) { if (on) fills.push([i, i + w.length, diffColor(l.kind).word]); i += w.length; }
       at += l.text.length + 1;
     }
+    const hit = this.find?.hit;
+    if (this.find?.re) for (const [a, b] of findIn(text, this.find.re)) fills.push([a, b, FOUND.code[hit && this.rows[hit.i] === row && hit.start === a ? 1 : 0]]);
     row.ed.decorate({ labels: shown.map((l) => l.n == null ? "" : ` ${l.n} ${l.kind.trim() || " "}`),
       lines: shown.flatMap((l, k) => l.kind === "+" || l.kind === "-" ? [[k, diffColor(l.kind).line]] : []), fills });
   }
@@ -1365,7 +1534,7 @@ export default class Chat extends View {
   // Every image the chat shows, in order: the viewer steps through them all.
   allImages() {
     const out = [];
-    for (const row of this.rows.slice(this.firstDrawn())) {
+    for (const row of this.rows.slice(this.firstDrawn(), this.end())) {
       const groups = row.kind === "image" ? [[{ row }]]
         : row.kind === "user" ? [(row.pics ?? []).map((p) => ({ row: p, file: p.file })), namedFiles(row.text).files.filter((f) => PICTURE.test(f)).map((file) => ({ file }))]
         : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
@@ -1401,7 +1570,7 @@ export default class Chat extends View {
     return !(row?.kind === "image" && this.rows[i - 1]?.kind === "image");
   }
 
-  drawn() { return [...this.views.keys()].filter((i) => i >= this.first).sort((a, b) => a - b); }
+  drawn() { return [...this.views.keys()].filter((i) => i >= this.first && i < this.end()).sort((a, b) => a - b); }
 
   setShow(kind, look, cx) { this.refocus(); herdr.setShared(DIFFS, { ...diffsShown(), [kind]: look }); this.applyShows(cx); cx.notify(); }
 
@@ -1429,8 +1598,8 @@ export default class Chat extends View {
   syncViews(cx, changed = Infinity) {
     const first = this.firstDrawn(), head = (i) => this.head(i);
     while (changed > 0 && !head(changed)) changed--;
-    for (const [i, v] of this.views) if (i < first || i >= this.rows.length || !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
-    for (let i = first; i < this.rows.length; i++) {
+    for (const [i, v] of this.views) if (i < first || i >= this.end() || !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
+    for (let i = first; i < this.end(); i++) {
       if (!head(i)) continue;
       const v = this.views.get(i);
       // An edit's lines are worked out once it is drawn: most of a long session's never are.
@@ -1445,7 +1614,7 @@ export default class Chat extends View {
 
   // A row's view the host no longer takes is drawn in place this once, and made again on the next tick.
   placeRows(el) {
-    for (const [i, v] of [...this.views].filter(([i]) => i >= this.first).sort((a, b) => a[0] - b[0])) {
+    for (const [i, v] of [...this.views].filter(([i]) => i >= this.first && i < this.end()).sort((a, b) => a[0] - b[0])) {
       try { el = el.child(v, { keep: true }); }
       catch (e) {
         this.views.delete(i); this.remake = true;
@@ -1471,10 +1640,8 @@ export default class Chat extends View {
 
   firstDrawn() {
     // Opened at a remembered place, the rows drawn then stay drawn, however many came after.
-    if (this.pinned != null && this.pinned < this.rows.length) return this.pinned;
-    let k = this.rows.length, w = 0;
-    while (k > 0 && (w += this.weight(this.rows[k - 1])) <= DRAWN) k--;
-    return Math.min(k, Math.max(0, this.rows.length - 1));
+    if (this.pinned != null && this.pinned < this.end()) return this.pinned;
+    return Math.min(this.rowAbove(this.end(), DRAWN), Math.max(0, this.end() - 1));
   }
 
   render() {
@@ -1489,15 +1656,17 @@ export default class Chat extends View {
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
       .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
-      .on_action("chat_escape", (_e, cx) => { if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => this.complete(cx)).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_escape", (_e, cx) => { if (this.find) this.closeFind(cx); else if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab")).on_action("chat_tab", (_e, cx) => { if (!this.finding) this.complete(cx); }).on_action("chat_ctrl-c", (_e, cx) => this.ctrlC(cx))
+      .on_action("chat_ctrl-f", (_e, cx) => this.openFind(cx))
       // The terminal's paste key, which dictation tools press: what it pastes is a message, not Claude's.
-      .on_action("chat_ctrl-shift-v", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) this.input.replace(text); })
+      .on_action("chat_ctrl-shift-v", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) (this.finding ? this.findInput : this.input).replace(text); })
       // Both break the line, as in Claude's prompt; Herdr's textarea would send on Shift+Enter.
-      .on_action("chat_shift-enter", () => this.input.replace("\n")).on_action("chat_alt-enter", () => this.input.replace("\n"))
+      .on_action("chat_shift-enter", (_e, cx) => { if (this.finding) this.findBack(cx); else this.input.replace("\n"); })
+      .on_action("chat_alt-enter", () => { if (!this.finding) this.input.replace("\n"); })
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.
       .on_key_down((e, cx) => {
         const m = e.modifiers;
-        if (!m.control && !m.alt) return;
+        if ((!m.control && !m.alt) || this.finding) return;
         if (e.keystroke === "ctrl-d") this.ctrlD(cx); else this.key(e.keystroke);
         cx.stop_propagation();
       // The system sans ChatGPT asks for, Noto Sans here: code keeps the mono font it sets for itself.
@@ -1512,19 +1681,20 @@ export default class Chat extends View {
           // above pushes into the room left over, not into the rows on screen.
           .child(v_flex().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
             .map((el) => this.placeRows(el))
-            .children(this.pending.map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
-            .when((this.status === "working" && !this.rows.idle) || this.pending.length > 0, (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
+            .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
+            .when(this.until == null && ((this.status === "working" && !this.rows.idle) || this.pending.length > 0), (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
               .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))
+      .when(Boolean(this.find), (el) => el.child(this.findBar(t)))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.
       .when(!this.ask || this.typing(), (el) => el.child(h_flex().w_full().justify_center().px(24).pb(14).pt(6)
         .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
-          .when(Boolean(this.unseen) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(6).px(10).py(4).rounded(8)
-            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child("↓ Next").on_click((_e, cx) => this.page(1, cx))))
+          .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(6).px(10).py(4).rounded(8)
+            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child(this.until != null ? "↓ Latest" : "↓ Next").on_click((_e, cx) => this.page(this.until != null ? Infinity : 1, cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.
