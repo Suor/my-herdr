@@ -1,5 +1,7 @@
 """Scrolling and showing again: ../FEATURES.md 30, 32–35."""
 import pytest
+from PIL import Image
+
 from conftest import ink
 from records import *
 
@@ -180,6 +182,108 @@ def test_a_taller_pane_scrolled_up_still_shows_the_chat(chat):
     c.wait(500)
     c.resize(700, 1400)
     assert len(ink(c.shot(), (0, 0, 700, 1280))) > 10
+
+
+def shown(c):
+    """Text lines on screen over the input."""
+    img = c.shot()
+    return len(ink(img, (0, 0, img.width // 2, img.height // 2 - 120)))
+
+
+@pytest.mark.parametrize("w", [1400, 500])
+def test_opened_at_another_width_it_is_where_it_was_read(chat, tmp_path, w):
+    c = reading_at_pink(chat, tmp_path, (700, 900))
+    c.restart(w, 900)
+    y = pink(c)
+    assert (y is not None and abs(y - 20) <= 12, shown(c) > 5) == (True, True), y
+
+
+def test_no_void_over_the_rows_after_a_wider_window(chat, tmp_path):
+    c = reading_at_pink(chat, tmp_path, (600, 900))
+    c.restart()
+    c.resize(1400, 900)
+    kept = pink(c)
+    c.wheel(300, 300, 100000)
+    assert (kept is not None and abs(kept - 20) <= 12, shown(c) > 5) == (True, True), kept
+
+
+PINK = (255, 0, 255)
+
+
+def pink(c):
+    """Where the pink image shows: its top, or None."""
+    img = c.shot()
+    px = img.load()
+    return next((y // 2 for y in range(0, img.height, 2) if sum(px[x, y] == PINK for x in range(0, img.width, 8)) > 8), None)
+
+
+def reading_at_pink(chat, tmp_path, size, edits=False):
+    """A long chat scrolled up to a pink image a little under the top of the window."""
+    code = lambda i: edit("/home/someone/proj/a.py", [f"+    line {k} " + "wraps at one width and not at another " * 3 for k in range(8)]) if edits else []
+    f = tmp_path / "pink.png"
+    Image.new("RGB", (400, 100), PINK).save(f)
+    talk = [user(f"question {i} " * 12) + say(f"text {i} " * 150 + (f"\n\n![]({f})\n\n" + "after " * 200 if i == 20 else "")) + code(i) for i in range(40)]
+    c = chat(session(*talk, done()), size=size)
+    c.wait(1000)
+    for _ in range(200):
+        y = pink(c)
+        if y: break  # 0 is an image cut by the top
+        c.wheel(300, 300, 400)
+    c.wheel(300, 300, 20 - y)
+    c.wait(400)
+    return c
+
+
+@pytest.mark.parametrize("size", [(700, 900), (1300, 900)])
+def test_zooming_keeps_what_is_read_in_place(chat, tmp_path, size):
+    c = reading_at_pink(chat, tmp_path, size)
+    seen = [pink(c)]
+    for scale in (1.1, 1.2, 1.3, 1.2, 1.1, 1, 0.9, 1):
+        # The very next frame, then once all has settled.
+        c.step("zoom", scale)
+        seen.append(pink(c))
+        c.wait(400)
+        seen.append(pink(c))
+    assert [y for y in seen if y is None or abs(y - 20) > 12] == [], seen
+
+
+@pytest.mark.parametrize("size", [(700, 900), (1000, 900)])
+def test_zooming_among_edits_keeps_what_is_read_in_place(chat, tmp_path, size):
+    c = reading_at_pink(chat, tmp_path, size, edits=True)
+    c.step("zoom", 1)
+    c.wait(400)
+    at, seen = c.probe()["scroll"]["y"], [pink(c)]
+    for scale in (1.1, 1, 0.9, 1, 1.3, 1):
+        c.step("zoom", scale)
+        seen.append(pink(c))
+        c.wait(400)
+        seen.append(pink(c))
+    assert ([y for y in seen if y is None or abs(y - 20) > 12], abs(c.probe()["scroll"]["y"] - at) <= 1) == ([], True), seen
+
+
+@pytest.mark.parametrize("scale", [1.3, 1.1, 0.9])
+def test_zooming_after_a_message_of_ones_own_still_follows_the_answer(chat, scale):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    c.append(user("my next question"))
+    c.wait(500)
+    c.append(say("a short start"))
+    c.wait(500)
+    c.step("zoom", scale)
+    c.wait(500)
+    c.append(say("a bit more"))
+    c.wait(500)
+    p = c.probe()
+    assert (at_end(p), p["unseen"]) == (True, False), p["scroll"]
+
+
+def test_a_new_width_keeps_what_is_read_in_place(chat, tmp_path):
+    c = reading_at_pink(chat, tmp_path, (1000, 900))
+    seen = [pink(c)]
+    for w in (800, 600, 500, 700, 1000):
+        c.resize(w, 900)
+        seen.append(pink(c))
+    assert [y for y in seen if y is None or abs(y - 20) > 12] == [], seen
 
 
 @pytest.mark.parametrize("scale", [1.25, 0.8])

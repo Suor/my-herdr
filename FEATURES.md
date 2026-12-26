@@ -92,8 +92,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 33. A chat never jumps or reflows visibly and keeps its place: switching to the terminal and back, to another tab
     or workspace and back, closing the image viewer, a mod reload, new rows, paging. Showing it again is as
     instant as the terminal. **[t]** for switches.
-34. Zooming the window or narrowing the pane reflows without lag; a chat at the end stays at the end in the same
-    frame; bubbles take the new width both ways.
+34. Zooming the window or narrowing the pane reflows without lag; in the same frame a chat at the end stays at the
+    end, and one scrolled up keeps what is at its top there; bubbles take the new width both ways.
 35. The place is remembered from both the top and the bottom across restarts, so the height is known up front and
     the chat fills in from the end without flicker.
 
