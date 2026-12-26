@@ -670,8 +670,8 @@ export default class Chat extends View {
     if (checking()) return;
     cx.spawn(async (cx) => { await mkdir(CACHE, { recursive: true }).catch(() => {}); });
     const old = LAST.get(props()?.terminal);
-    if (props()?.transcript) this.preview(props().transcript, cx);
-    else if (old?.session?.path) this.takeOver(old, cx); else this.attach(props()?.terminal, cx);
+    if (old?.session?.path) this.takeOver(old, cx);
+    else if (props()?.transcript) this.preview(props().transcript, cx); else this.attach(props()?.terminal, cx);
     this.restoreDraft(props()?.terminal);
     // Claude's prompt is the person's while the pane shows the terminal: only a chat on screen takes its draft.
     if (panes().find((p) => p.pane === props()?.pane)?.view === "chat") this.takeDraft(props()?.terminal, cx);
@@ -767,7 +767,9 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "assets", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until"]) this[k] = old[k];
+    // What the old copy was still loading went with it.
+    this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
     for (const row of this.rows) row.ed = null;
     this.syncViews(cx);
@@ -864,6 +866,7 @@ export default class Chat extends View {
   // A transcript file shown with no terminal behind it, for looking at the chat headless.
   preview(path, cx) {
     this.session = { path, terminal: props().terminal, cwd: props().cwd ?? home(), machine: null, size: 0 };
+    LAST.set(this.session.terminal, this);
     this.stick = true;
     this.follow(this.session, cx);
   }

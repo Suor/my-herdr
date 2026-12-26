@@ -165,3 +165,20 @@ def test_a_path_from_a_folder_below_the_chats_opens(chat, tmp_path):
         if opened.exists(): break
         c.wait(50)
     assert opened.read_text() == f"subl {far}\n"
+
+
+def test_an_image_still_loading_when_the_chat_is_shown_anew_loads(chat, tmp_path):
+    seen = []
+    for held in None, "cp":
+        f = tmp_path / f"held-{held}.png"
+        Image.new("RGB", (400, 300), PINK).save(f)
+        c = live(chat)
+        c.step("hold", held)
+        c.append(say(f"See:\n\n![]({f})"))
+        c.wait(1000)
+        seen.append(count(c.shot(), PINK) > 15000)
+        c.step("hold", None)
+        c.step("copy")
+        c.wait(2000)
+        seen.append(count(c.shot(), PINK) > 15000)
+    assert seen == [True, True, False, True]
