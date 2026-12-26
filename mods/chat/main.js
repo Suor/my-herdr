@@ -961,8 +961,8 @@ export default class Chat extends View {
     if (!url.startsWith("file://")) return exec("xdg-open", [url]);
     const [, path, line] = decodeURI(url.slice(7)).match(/^(.*?)((?::\d+){0,2})$/), s = this.session;
     const cwd = s?.cwd ?? home(), rel = path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path;
-    // Not found where Claude's folder says: smart-subl looks the name up in the project and its Sublime folders.
-    exec(`${home()}/projects/bin/smart-subl`, [(await locate(s?.machine, path, cwd) ?? rel) + line]);
+    // Not found where Claude's folder says: smart-open looks the name up in the project and its Sublime folders.
+    exec(`${home()}/projects/bin/smart-open`, ["--from", cwd, (await locate(s?.machine, path, cwd) ?? rel) + line]);
   }
 
   // An image row's or a diagram's file in the app folder with its size, made once (async); null until ready.

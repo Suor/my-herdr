@@ -22,7 +22,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 
 7. Claude's session as it is, with a normal font: markdown rendered, links work, file references open the file in
    the editor (`path:line` spans, relative links, `.nut` and other files included); a bare name or a path from some
-   folder of the project is found as smart-subl finds it, through the project's Sublime folders.
+   folder of the project is found as smart-open finds it, through the project's Sublime folders. Sound, video, pdf and
+   other files that are no text open in their default app.
    A stray closing fence (```bash nested in ```markdown, both closed) doesn't turn the rest into code.
    Code or paragraphs pasted after a typed "> " stay one quote: code as one block, paragraphs up to the double
    blank line after the paste.
