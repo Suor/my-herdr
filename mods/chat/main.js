@@ -595,6 +595,12 @@ class Row extends View {
   render() { return this.p.chat.drawRow(this.p.i); }
 }
 
+// Drawn apart from the chat: it follows every scroll.
+class Bar extends View {
+  init(props) { this.chat = props.chat; }
+  render() { return this.chat.drawBar(); }
+}
+
 export default class Chat extends View {
   // Following the bottom is the scroll area's own job: it lands there in the frame the rows grow or reflow.
   get stick() { return this._stick; }
@@ -615,6 +621,7 @@ export default class Chat extends View {
     this.assets = new Map(); // key → app-relative path, or null while being made
     this.scroll = ScrollHandle.new();
     this.scroll.keep_place?.(true);
+    this.bar = cx.new(Bar, { chat: this });
     this.askFocus = cx.focus_handle();
     this.input = TextareaState.new({ placeholder: "Message Claude…" });
     this.input.set_auto_grow(1, 8);
@@ -713,6 +720,7 @@ export default class Chat extends View {
       if (p && !this.onScreen) { this.follower?.cancel(); this.follower = null; }
       else this.follower ??= cx.timer.every(16, (cx) => {
         this.reflowed(cx);
+        this.moveBar(cx);
         if (this.stick && this.onScreen && !this.restore && !this.target && !this.atBottom()) this.page(Infinity, cx);
       });
       // Claude gone for a second after being there: the pane is a terminal again.
@@ -922,6 +930,92 @@ export default class Chat extends View {
       if (place && !this.stick) this.scroll.go_to_place(place);
       cx.notify();
     }
+  }
+
+  // Where the view is in the whole session, in pixels: as laid out for the rows drawn, about so for the others.
+  whereabouts() {
+    const o = this.scroll.offset().y, h = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
+    const sums = this.heights(), first = sums[this.first] ?? 0, end = sums[this.end()] ?? 0;
+    // The guess is off alike for the rows drawn and the others.
+    const k = end > first ? Math.max(0.5, Math.min(2, c / (end - first))) : 1;
+    const above = o + first * k, below = Math.max(0, c - o - h) + (sums.at(-1) - end) * k;
+    return { h, c, k, above, below, all: above + h + below };
+  }
+
+  // Heights of the rows before each one, for as long as they stay the same.
+  heights() {
+    const key = [this.rows.length, Math.round(this.scroll.viewport_size().width), settings().zoom ?? 1, JSON.stringify(this.shows)].join();
+    if (this.summed?.key !== key) {
+      const sums = [0];
+      for (const [i, row] of this.rows.entries()) {
+        const k = `${key.slice(key.indexOf(","))}${row.names?.length ?? ""}`;
+        if (row.high?.k !== k) row.high = { k, h: this.head(i) ? this.tall(row) : 0 };
+        sums.push(sums[i] + row.high.h);
+      }
+      this.summed = { key, sums };
+    }
+    return this.summed.sums;
+  }
+
+  moveBar(cx) {
+    if (!this.rows.length) return;
+    // A jump not laid out yet leaves nothing to measure the next one by.
+    if (this.slid && (this.slid.o !== this.scroll.offset().y || this.slid.c !== this.scroll.content_size().height || Date.now() - this.slid.at > 300)) this.slid = null;
+    // Drawing far rows takes longer than a frame: the thumb would fall behind the mouse, so they wait for it to pause.
+    const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
+    if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
+    const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); }
+  }
+
+  grip() {
+    const { h, above, below, all } = this.whereabouts();
+    if (!(h > 0) || above + below < 1) return null;
+    const size = Math.max(28, h * h / all);
+    return { h, size, top: (h - size) * (this.drag ? this.drag.share : above / (above + below)) };
+  }
+
+  drawBar() {
+    const at = this.grip(), t = theme();
+    if (!at) return div();
+    const pull = (y, cx) => { this.drag.at = Date.now(); this.drag.share = this.goal = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); cx.notify(this.bar); };
+    // The mouse is in the window's pixels, the bar in zoomed ones.
+    const down = (e) => e.local_position.y * at.h / e.bounds.height;
+    return div().id("bar").absolute().top(0).right(0).w(14).h(at.h).cursor_default()
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        const y = down(e), on = y >= at.top && y <= at.top + at.size;
+        this.drag = { grip: on ? y - at.top : at.size / 2, share: at.top / (at.h - at.size) };
+        if (!on) pull(y, cx);
+      })
+      .on_window_mouse_move((e, cx) => {
+        if (!this.drag) return;
+        if (e.pressed_button === "left") pull(down(e), cx); else { this.drag = null; cx.notify(this.bar); }
+      })
+      .on_mouse_up("left", (_e, cx) => { this.drag = null; cx.notify(this.bar); })
+      .child(div().absolute().top(at.top).right(3).w(8).h(at.size).rounded(4).bg(t.dim).opacity(this.drag ? 0.8 : 0.45));
+  }
+
+  // The rows at this share of the session, drawn if they aren't.
+  goToShare(share, cx) {
+    if (share === 1) return this.page(Infinity, cx);
+    const { h, c, k, all } = this.whereabouts(), sums = this.heights(), y = share * (all - h);
+    this.stick = false; this.cap = this.minH = this.target = this.restore = null;
+    const into = y - sums[this.first] * k;
+    this.slid = { o: this.scroll.offset().y, c, at: Date.now() };
+    // Not near an end where more rows come: they are brought around a row, and this place names none.
+    if (into >= (this.first > 0 ? h : 0) && into <= c - h * (this.until != null ? 2 : 1)) this.scroll.go_to_place([[0, into / c]]);
+    else {
+      const at = into < 0 ? y / k : sums[this.end()] + (into - c) / k;
+      let i = 0;
+      while (i < this.rows.length - 1 && sums[i + 1] <= at) i++;
+      this.drawPast(i, DRAWN / 6);
+      this.pinned = this.rowAbove(i, DRAWN / 6);
+      this.syncViews(cx);
+      this.first = this.firstDrawn();
+      this.scroll.go_to_place([[0, 0], [this.drawn().findLastIndex((d) => d <= i), Math.max(0, Math.min(1, (at - sums[i]) / (sums[i + 1] - sums[i])))]]);
+    }
+    cx.notify();
   }
 
   // Rows drawn end here: at the last one, or some way below an old place looked at.
@@ -1371,7 +1465,7 @@ export default class Chat extends View {
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), cap: this.cap ?? null, mine: this.mine ?? null,
-      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
+      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
 
@@ -1580,6 +1674,11 @@ export default class Chat extends View {
     this.shows ??= now;
     if (JSON.stringify(now) === JSON.stringify(this.shows)) return;
     const place = this.scroll.place?.();
+    // Where the scrollbar led is a share of the rows drawn, not a row: the one about there is taken.
+    if (place?.length === 1) {
+      const sums = this.heights(), from = sums[this.first], y = from + place[0][1] * (sums[this.end()] - from);
+      place.push([this.drawn().findLastIndex((i) => sums[i] <= y), 0]);
+    }
     const at = this.drawn()[place?.[1]?.[0]], was = this.look(this.rows[at]);
     this.shows = now;
     for (const row of this.rows) row.open = false;
@@ -1686,6 +1785,7 @@ export default class Chat extends View {
               .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))
+      .child(this.bar)
       .when(Boolean(this.find), (el) => el.child(this.findBar(t)))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.

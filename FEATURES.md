@@ -124,6 +124,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     the first one it starts from the end again. Any case, words apart by Markdown marks too, also in diffs (a folded one unfolds). All matches are lit, the
     current one brighter, a third of the way down the chat. Esc closes it and leaves the chat there. **[t]** (`mods/chat`)
 49. Scrolling reaches the first message of any session: rows come as one nears an end of those drawn, and what is read stays put. **[t]** (`mods/chat`)
+50. A scrollbar at the right edge, always there when the chat is longer than the view, tells where in the whole session one is, not only
+    in the rows drawn. Dragged, or pressed beside its thumb, it goes there. **[t]** (`mods/chat`)
 
 ## The image viewer (`mods/chat-image`)
 
