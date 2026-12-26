@@ -36,14 +36,16 @@ def images(c):
 f = open(path, "rb")
 if mode == "image":
     f.seek(start)
-    print(list(images(json.loads(f.readline())["message"]["content"]))[int(sys.argv[4])]["source"]["data"])
+    o = json.loads(f.readline())
+    print(list(images(o["message"]["content"] if "message" in o else o["attachment"]["prompt"]))[int(sys.argv[4])]["source"]["data"])
     sys.exit()
 def slim(o, off):
     t = o.get("type")
     if t == "attachment":
         a = o.get("attachment")
-        # Only a typed prompt shows; one with a pasted image carries it whole, megabytes the chat never draws.
-        ok = isinstance(a, dict) and a.get("type") == "queued_command" and isinstance(a.get("prompt"), str)
+        ok = isinstance(a, dict) and a.get("type") == "queued_command"
+        if ok:
+            for k, im in enumerate(images(a.get("prompt"))): im["source"] = {"media_type": (im.get("source") or {}).get("media_type"), "ref": [off, k]}
         return {"type": t, "attachment": {k: a.get(k) for k in ("type", "prompt", "origin")}} if ok else None
     if t == "system" and o.get("subtype") == "turn_duration": return {"type": t, "subtype": "turn_duration"}
     if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
@@ -227,6 +229,7 @@ function userText(s) {
 
 const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
 const blocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
 
 // One record → rows appended to `rows`: {kind: user|text|thinking|tools|image, ...}.
 function addRecord(rows, o) {
@@ -235,7 +238,10 @@ function addRecord(rows, o) {
   if (o.isSidechain || o.isMeta || o.isCompactSummary) return;
   // A message sent while Claude works is recorded where it took it in, as an attachment.
   const a = o.attachment;
-  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human" && typeof a.prompt === "string" && userText(a.prompt)) rows.push({ kind: "user", text: userText(a.prompt) });
+  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human") {
+    const parts = blocks(a.prompt), text = userText(parts.filter((b) => b.type === "text").map((b) => b.text).join("\n")), pics = parts.filter((b) => b.type === "image").map(userPic);
+    if (text) rows.push({ kind: "user", text, ...(pics.length > 0 && { pics }) }); else rows.push(...pics);
+  }
   const m = o.message;
   if (!m) return;
   rows.idle = false;
@@ -254,7 +260,7 @@ function addRecord(rows, o) {
         if (t?.kind === "shell") t.lang = outputLang(rows.cmd, t.text);
         if (t?.kind) rows.push(t); else if (t) rows.push(said = { kind: "user", text: t });
       }
-      else if (b.type === "image") pics.push({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
+      else if (b.type === "image") pics.push(userPic(b));
       // Images a tool returned are its output, not the chat: kept aside for the answer that names their files.
       else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") (rows.read ??= []).push({ data: c.source?.data, ref: c.source?.ref, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id) });
     } else if (o.type === "assistant") {
@@ -771,7 +777,7 @@ export default class Chat extends View {
   // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
   // A transcript file shown with no terminal behind it, for looking at the chat headless.
   preview(path, cx) {
-    this.session = { path, cwd: props().cwd ?? home(), machine: null, size: 0 };
+    this.session = { path, terminal: props().terminal, cwd: props().cwd ?? home(), machine: null, size: 0 };
     this.stick = true;
     this.follow(this.session, cx);
   }
@@ -790,7 +796,7 @@ export default class Chat extends View {
     if (before && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
-      const files = this.sent.get(this.pending.shift());
+      const files = this.sent.get(this.landed(r.text));
       for (const [k, p] of (r.pics ?? []).entries()) p.file ??= files?.[k];
     }
     this.error = null;
@@ -799,6 +805,14 @@ export default class Chat extends View {
     if (pos && pos.c - pos.y - pos.h > 1) { this.stick = false; this.minH = pos.c; this.pinned = pos.first ?? null; this.syncViews(cx); this.hold(pos, cx); }
     cx.notify();
     if (s.size < total) return this.read(s, cx);
+  }
+
+  // Takes the message a new row shows off the pending ones, by its words: Claude keeps no record of some
+  // (a `/model`), and those sent before it go too, or each message after would show twice.
+  landed(text) {
+    const words = (s) => (userText(s) || s).replace(CHIP, "[Image]").replace(/\s+/g, "");
+    const k = this.pending.findIndex((p) => words(p) === words(text));
+    return this.pending.splice(0, Math.max(k, 0) + 1).at(-1);
   }
 
   // A page is a viewport-sized placeholder at the new position, revealed like a restored view

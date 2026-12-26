@@ -188,3 +188,27 @@ def test_ctrl_c_on_a_selection_only_copies(chat):
     c.type("keep me")
     c.keys("ctrl-a ctrl-c ctrl-c")
     assert (c.ran, c.clipboard) == ([], "keep me")
+
+
+def test_a_message_shows_once_after_one_claude_never_recorded(chat):
+    c = quitting(chat)
+    seen = []
+    for text in ["/model", "first > one", "second"]:
+        c.type(text)
+        c.keys("enter")
+        c.wait(300)
+        if text != "/model": c.append(user(text))
+        c.wait(500)
+        seen.append(c.probe()["pending"])
+    assert seen == [["/model"], [], []]
+
+
+def test_messages_still_waiting_stay_when_another_lands(chat):
+    c = quitting(chat)
+    for text in ["one", "two", "three"]:
+        c.type(text)
+        c.keys("enter")
+        c.wait(200)
+    c.append(queued("one"))
+    c.wait(500)
+    assert c.probe()["pending"] == ["two", "three"]

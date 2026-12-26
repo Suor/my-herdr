@@ -29,7 +29,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
    blank line after the paste.
 8. Mermaid diagrams are drawn, with nothing to install.
 9. The person's messages read as in ChatGPT: a bubble on the right; line breaks and `>` quotes as typed, also while
-   the message is still queued.
+   the message is still queued. Each shows once: sent while Claude works, with an image or not, or after a command Claude keeps no record of.
 10. A message shows its pasted images as the input did: thumbnails above the text, and each `[Image N]` in it a chip
     like the input's token: a rounded pill, padded the same on all sides, never broken across lines.
 11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; images a tool read are not shown for it.
