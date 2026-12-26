@@ -106,7 +106,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     input comes back with what it held. **[t]** (`mods/chat`)
 
 44. A slash command opening a message is a chip too, in the bubble and in the input. Typing `/` lists, over the chat without moving it, the agent's
-    commands (its own, skills, custom ones, the project's), narrowing as typed; Tab takes the first. Ready for other
+    commands (its own, skills, custom ones, the project's), each with its aliases
+    and what it does, as Claude Code itself lists them; matched from the start of a name, an alias or a word in one; Tab takes the first. Ready for other
     agents than Claude (Codex) to bring their own list. (`mods/chat`)
 
 ## The image viewer (`mods/chat-image`)

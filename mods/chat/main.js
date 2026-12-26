@@ -479,14 +479,67 @@ const QUIT_MS = 1500;
 
 // A slash command opening a message: Claude's own, a skill's or a custom one.
 const SLASH_RE = /^\/[\w:.-]+(?=\s|$)/;
-// Slash commands by agent: its own, then what a script run in the session's folder on its machine lists.
+// Slash commands by agent: `ask` has it list them, run in the session's folder on its machine; `terminal`: those it
+// leaves out of that list, as they only work in its terminal, where the chat sends them.
 const SLASH = {
   claude: {
-    builtin: "add-dir agents bashes clear compact config context cost doctor exit export fast help hooks ide init login logout mcp memory model output-style permissions plugin pr-comments release-notes resume review rewind security-review status statusline terminal-setup todos usage vim".split(" "),
-    script: `for d in "$HOME/.claude" "$1/.claude"; do
-  for f in "$d"/commands/*.md; do [ -f "$f" ] && basename "$f" .md; done
-  for f in "$d"/skills/*/SKILL.md; do [ -f "$f" ] || continue; grep -q '^user-invocable: *false' "$f" && continue; basename "$(dirname "$f")"; done
-done; true`,
+    // Nothing is sent to the model; no hooks, no MCP servers, no session left behind.
+    ask: `cd "$1" 2>/dev/null; PATH="$PATH:$HOME/.local/bin"
+printf '%s\\n' '{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}' |
+  timeout 25 claude -p --input-format stream-json --output-format stream-json --verbose --strict-mcp-config --no-session-persistence --settings '{"disableAllHooks":true}'`,
+    read(out) {
+      for (const line of out.split("\n")) if (line.includes('"control_response"')) return JSON.parse(line).response?.response?.commands;
+    },
+    terminal: `add-dir Add a working directory for file access
+artifacts List your artifacts and those shared with you
+background Detach this session to run as a background agent
+branch Branch the conversation at this point
+btw Ask a side question without adding to the conversation
+bug Report a bug or share your conversation
+cd Move this session to another working directory
+chrome Configure Claude in Chrome
+copy Copy the last response to the clipboard
+desktop Continue this session in the desktop app
+diff Review the changes in the working tree
+exit,quit Exit Claude Code
+export Export the conversation as plain text
+feedback Send product feedback
+fork Copy the conversation into a new background session
+help Show help and available commands
+hooks View hook configurations
+ide Manage IDE integrations and show status
+install-github-app Install the Claude GitHub App for a repository
+keybindings Open the keyboard shortcuts file
+login Sign in to your Anthropic account
+logout Sign out from your Anthropic account
+memory Edit CLAUDE.md files and auto memory
+mobile Show a QR code for the mobile app
+permissions Manage allow, ask and deny rules for tools
+plan Have Claude write a plan first
+plugin Manage plugins
+release-notes View what changed in Claude Code
+remote-control Make this session available from claude.ai
+restart Restart Claude Code and resume this session
+resume Resume a conversation, or open the session picker
+rewind,checkpoint,undo Rewind the conversation or code to an earlier point
+sandbox Toggle sandbox mode
+ship Commit, push, open a pull request and watch it
+skills List available skills
+status Show version, model, account and connectivity
+statusline Configure the status line
+steward Watch the open pull request and push fixes
+subtask Hand a task to a subagent that knows the conversation
+tasks,bashes View and manage background work
+teleport,tp Pull a cloud session into this terminal
+terminal-setup Install a Shift+Enter keybinding for newlines
+theme Change the color theme
+tui Set the terminal's renderer
+upgrade Open the upgrade page
+voice Toggle voice dictation
+workflows Watch, pause or resume workflows`.split("\n").map((l) => {
+      const [, names, description] = l.match(/^(\S+) (.*)$/), [name, ...aliases] = names.split(",");
+      return { name, aliases, description };
+    }),
   },
 };
 const DRAFTS = "drafts";
@@ -525,7 +578,7 @@ export default class Chat extends View {
       // A known command typed out to its space becomes a chip, as a completed one does.
       const typed = this.input.value().match(/^\/([\w:.-]+)\s/)?.[1];
       if (this.input.value().startsWith("/")) this.loadCommands(cx);
-      if (typed && !this.input.tokens().some((s) => s.range.start === 0) && this.commands().includes(typed)) this.chipCommand(typed);
+      if (typed && !this.input.tokens().some((s) => s.range.start === 0) && this.commands().some((c) => c.name === typed || c.aliases?.includes(typed))) this.chipCommand(typed);
       // The suggestions follow every key while a command is typed, and go with the slash.
       if (this.input.value().startsWith("/") || this.slashShown) { this.slashShown = this.input.value().startsWith("/"); cx.notify(); }
     });
@@ -1289,9 +1342,11 @@ export default class Chat extends View {
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.
-          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(v_flex().absolute().left(0).bottom("100%").mb(6).min_w(220).py(6).rounded(10)
+          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(v_flex().absolute().left(0).right(0).bottom("100%").mb(6).py(6).rounded(10)
             .border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(14).text_color(t.dim)
-            .children(m.slice(0, 10).map((c, k) => div().px(12).py(2).when(k === 0, (d) => d.text_color(t.accent)).child(`/${c}`)))
+            .children(m.slice(0, 10).map((c, k) => h_flex().px(12).py(2).gap(12).when(k === 0, (d) => d.text_color(t.accent))
+              .child(div().w("32%").flex_none().truncate().child(`/${c.name}${c.aliases?.length ? ` (${c.aliases.join(", ")})` : ""}`))
+              .child(div().flex_1().min_w(0).truncate().child(c.description ?? ""))))
             .when(m.length > 10, (d) => d.child(div().px(12).py(2).child(`+${m.length - 10}`)))) : el; })
           .child(Textarea.new(this.input).w_full().text_size(15)
             .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text))))));
@@ -1299,24 +1354,39 @@ export default class Chat extends View {
 
   cmdKey() { const s = this.session; return `${s?.machine ?? ""}:${s?.cwd ?? home()}`; }
 
-  // The agent's commands in this session's folder, loaded once per folder; its own alone until then.
-  commands() { return (this.cmds ??= new Map()).get(this.cmdKey()) ?? SLASH.claude.builtin; }
+  // The agent's commands in this session's folder: as last listed there, until it lists them again.
+  commands() { return (this.cmds ??= new Map()).get(this.cmdKey()) ?? SLASH.claude.terminal; }
 
   loadCommands(cx) {
-    const key = this.cmdKey(), s = this.session, src = SLASH.claude;
+    const key = this.cmdKey(), s = this.session, src = SLASH.claude, file = `${CACHE}/commands-${hash(key)}.json`;
     if ((this.cmds ??= new Map()).has(key)) return;
-    this.cmds.set(key, src.builtin);
-    sh(s?.machine, src.script, [s?.cwd ?? home()]).then((r) => {
-      this.cmds.set(key, [...new Set([...src.builtin, ...(r.stdout ?? "").split("\n").filter(Boolean)])].sort());
+    const set = (list) => {
+      const names = new Set(list.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
+      this.cmds.set(key, [...list, ...src.terminal.filter((c) => !names.has(c.name))]);
       cx.notify();
-    }, () => {});
+    };
+    this.cmds.set(key, src.terminal);
+    let fresh = false;
+    readFile(file, "utf8").then((text) => { if (!fresh) set(JSON.parse(text)); }).catch(() => {});
+    sh(s?.machine, src.ask, [s?.cwd ?? home()], { timeout: 30000 }).then((r) => {
+      const list = src.read(r.stdout ?? "")?.filter((c) => !c.name.startsWith("__"))
+        .map(({ name, aliases, description }) => ({ name, aliases, description: (description ?? "").split("\n")[0].slice(0, 200) }));
+      if (!list?.length) return;
+      fresh = true; set(list);
+      return writeFile(file, JSON.stringify(list));
+    }).catch((e) => console.error(`chat: no commands from the agent: ${e}`));
   }
 
-  // What a "/name" being typed could be: the input holds only it, no chip yet.
+  // What a "/name" being typed could be, the input holding only it, no chip yet: matched as Claude's own menu does, from
+  // the start of a name or an alias, then from a word inside one, separators aside.
   slashMatches() {
     const m = this.input.value().match(/^\/([\w:.-]*)$/);
     if (!m || this.input.tokens().length) return [];
-    return [...this.commands()].sort().filter((c) => c.startsWith(m[1]));
+    const bare = (s) => s.toLowerCase().replace(/[:_-]/g, ""), typed = bare(m[1]);
+    const rank = (c) => Math.min(...[c.name, ...(c.aliases ?? [])].map((n) =>
+      bare(n).startsWith(typed) ? 0 : n.split(/[:_-]/).some((_w, i, all) => bare(all.slice(i).join("")).startsWith(typed)) ? 1 : 2));
+    return this.commands().map((c) => [rank(c), c]).filter(([r]) => r < 2)
+      .sort(([a, x], [b, y]) => a - b || (x.name < y.name ? -1 : 1)).map(([, c]) => c);
   }
 
   chipCommand(name) {
@@ -1329,7 +1399,7 @@ export default class Chat extends View {
 
   complete(cx) {
     const [first] = this.slashMatches();
-    if (first) { this.chipCommand(first); cx.notify(); }
+    if (first) { this.chipCommand(first.name); cx.notify(); }
   }
 
   // Images still in the text, numbered as their tokens are.

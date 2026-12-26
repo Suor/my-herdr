@@ -1,4 +1,6 @@
 """The input: ../FEATURES.md 24, 25, 28, 41."""
+import pytest
+
 from conftest import ink
 from records import *
 
@@ -80,6 +82,27 @@ def test_tab_completes_a_slash_command_as_a_chip(chat):
     c.type("now")
     p = c.probe()
     assert (p["input"], p["tokens"]) == ("/compact now", ["/compact"])
+
+
+@pytest.mark.parametrize("typed, tokens", [("/ren", ["/rename"]), ("/nam", ["/rename"]), ("/review", ["/code-review"]), ("/resu", ["/resume"])])
+def test_tab_completes_what_the_agent_lists_by_name_alias_or_word(chat, typed, tokens):
+    c = chat(TALK)
+    c.type(typed)
+    c.wait(500)
+    c.keys("tab")
+    assert c.probe()["tokens"] == tokens
+
+
+def test_slash_suggestions_tell_what_a_command_does_on_one_line(chat):
+    c = chat(TALK, size=(700, 500))
+    c.type("/ren")
+    c.wait(500)
+    # Past the names' column.
+    short = len(ink(c.shot(), (270, 200, 640, 430)))
+    c.keys("backspace backspace backspace")
+    c.type("code-r")
+    c.wait(500)
+    assert (short, len(ink(c.shot(), (270, 200, 640, 430)))) == (1, 1)
 
 
 def test_a_typed_out_command_becomes_a_chip(chat):
