@@ -19,7 +19,7 @@ if [ -n "$file" ]; then
 fi
 # The harness takes one step a line: wait, the acts, then the shot.
 steps=$(python3 -c 'import json,sys; [print(json.dumps(s)) for s in [["wait", int(sys.argv[1])], *json.loads(sys.argv[2]), ["shot", sys.argv[3]]]]' "$ms" "$act" "$there/$remote/out.png")
-echo "$steps" | on "cd ~/projects/herdr-app && home=\$(mktemp -d -p ~/$remote) && cp -r ~/$remote/home/. \$home/ && \
+echo "$steps" | on "cd ~/projects/herdr-app && home=\$(mktemp -d -p ~/$remote) && cp -r ~/$remote/home/. \$home/ && mkdir -p \$home/mods && ln -s ~/projects/herdr-app/defaults/mods/workspace-chrome \$home/mods/ && \
   HERDR_APP_HOME=\$home HERDR_SHOT_MOD=\$HOME/$remote/mod HERDR_SHOT_PROPS='$props' HERDR_SHOT_SIZE=$size \
   cargo test -q --release --bin herdr-app mods::shot -- --ignored --nocapture 2>&1 | grep -E '^@@|panicked|error|FAILED' -A5; rm -rf \$home"
 scp -q "$(at $remote/out.png)" "$out"

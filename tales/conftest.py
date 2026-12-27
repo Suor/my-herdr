@@ -41,9 +41,10 @@ class Chat:
         # Sizes here are at the scale of 1, whatever the person has zoomed to.
         look = self.home / "settings.json"
         look.write_text(json.dumps({**(json.loads(look.read_text()) if look.exists() else {}), "zoom": 1}))
-        # The mod finds its own files (mermaid.mjs) under the app's mods.
+        # The mod finds its own files (mermaid.mjs) and Herdr's icons under the app's mods.
         (self.home / "mods").mkdir()
         (self.home / "mods/chat").symlink_to(MOD)
+        (self.home / "mods/workspace-chrome").symlink_to(HERDR / "defaults/mods/workspace-chrome")
         self.transcript = dir / "session.jsonl"
         self.transcript.write_text("")
         self.append(records)

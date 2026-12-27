@@ -114,6 +114,21 @@ def test_a_typed_out_command_becomes_a_chip(chat):
     assert (p["input"], p["tokens"]) == ("/clear x", ["/clear"])
 
 
+def test_the_gear_is_as_far_from_the_side_as_from_the_top_and_bottom(chat):
+    c = chat(TALK, size=(700, 500))
+    img = c.shot()
+    px = img.load()
+    fill = px[700, 940]
+    # Inside the box's border; the gear is looked for short of the rounded corners.
+    bottom = next(y for y in range(999, 0, -1) if px[700, y] == px[700, y - 1] == fill)
+    top = next(y for y in range(bottom, 0, -1) if px[700, y] != fill) + 1
+    right = next(x for x in range(1390, 0, -1) if px[x, (top + bottom) // 2] == fill)
+    gear = [(x, y) for x in range(right - 80, right - 24) for y in range(top + 4, bottom - 4) if sum(abs(a - b) for a, b in zip(px[x, y], fill)) > 90]
+    xs, ys = zip(*gear)
+    gaps = [right - max(xs), min(ys) - top, bottom - max(ys)]
+    assert max(gaps) - min(gaps) <= 3, gaps
+
+
 def test_slash_suggestions_narrow_as_typed(chat):
     c = chat(TALK, size=(700, 500))
     c.type("/c")

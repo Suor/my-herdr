@@ -1986,28 +1986,29 @@ export default class Chat extends View {
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.
       .when(!this.ask || this.typing(), (el) => el.child(h_flex().w_full().justify_center().px(24).pb(14).pt(6)
-        .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
+        .child(v_flex().relative().w_full().max_w(900).gap(8).px(14).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
           // install.sh is about to replace the mod: whatever moves has a reason on screen.
           .when(Boolean(this.updating), (el) => el.child(div().absolute().left(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.raised).border_1().border_color(t.input).text_color(t.dim).text_size(13).child("Updating…")))
-          .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(12).px(10).py(4).rounded(8)
+          .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child(this.until != null ? "↓ Latest" : (this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.
-          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(v_flex().absolute().left(0).right(0).bottom("100%").mb(6).py(6).rounded(10)
+          .map((el) => { const m = this.slashMatches(); return m.length ? el.child(v_flex().absolute().left(-1).right(-1).bottom("100%").mb(6).py(6).rounded(10)
             .border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(14).text_color(t.dim)
-            .children(m.slice(0, 10).map((c, k) => h_flex().px(12).py(2).gap(12).when(k === 0, (d) => d.text_color(t.accent))
+            .children(m.slice(0, 10).map((c, k) => h_flex().px(14).py(2).gap(12).when(k === 0, (d) => d.text_color(t.accent))
               .child(div().w("32%").flex_none().truncate().child(`/${c.name}${c.aliases?.length ? ` (${c.aliases.join(", ")})` : ""}`))
               .child(div().flex_1().min_w(0).truncate().child(c.description ?? ""))))
-            .when(m.length > 10, (d) => d.child(div().px(12).py(2).child(`+${m.length - 10}`)))) : el; })
+            .when(m.length > 10, (d) => d.child(div().px(14).py(2).child(`+${m.length - 10}`)))) : el; })
           .when(Boolean(this.setting), (el) => el.child(this.settingsBox(t)))
           .child(h_flex().w_full().items_start().gap(8).child(Textarea.new(this.input).flex_1().min_w(0).text_size(15)
-            .token(({ token, line_height }) => div().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text)))
-            // As tall as the text's first line, and level with it however many there are.
-            .child(h_flex().id("settings").flex_none().size(24).justify_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Chat settings")
+            .token(({ token, line_height }) => h_flex().h(line_height).px(6).rounded(6).bg(t.accent + "26").text_color(t.accent).child(token.label ?? token.text)))
+            // As tall as the text's first line, and level with it however many there are. The icon itself, not its button,
+            // is as far from the side as from the top.
+            .child(h_flex().id("settings").flex_none().size(24).mr(-5).justify_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Chat settings")
               .child(svg("mods/workspace-chrome/settings.svg").size(14).text_color(t.dim))
               // The press on the gear has closed the box already: it doesn't open it again.
               .on_mouse_down("left", () => { this.shut = Date.now() - (this.shutAt ?? 0) < 50; })
