@@ -1,6 +1,8 @@
 """Working, showing again, size and speed: ../FEATURES.md 15, 33, 39, 40."""
 import time
 
+import pytest
+
 from conftest import CODE_BOXES, boxes, ink
 from records import *
 
@@ -40,6 +42,136 @@ def test_another_tab_and_back_keeps_the_place(chat):
     c.wait(500)
     assert round(c.probe()["scroll"]["y"]) == round(before["y"])
     assert c.shot().crop((0, 0, 1400, 1600)).tobytes() == img.crop((0, 0, 1400, 1600)).tobytes()
+
+
+def of_long_answers(n=400):
+    return session([r for i in range(n) for r in tools("Bash") + say("\n\n".join(f"part {i} {k} " + "word " * 50 for k in range(20)) if i % 4 == 0 else f"answer {i}")], done())
+
+
+def away(c):
+    c.step("state", "focused", {"pane": "p9", "tab": "b"})
+    c.step("hide")
+    c.wait(300)
+
+
+def back(c, *anew):
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.step("show", *anew)
+    c.wait(1500)
+
+
+def read(c):
+    """The row at the top, by its number in the session, and how far down it the view begins."""
+    p = c.probe()
+    return p["first"] + p["place"][1][0], round(p["place"][1][1], 2)
+
+
+@pytest.mark.parametrize("up", [0, 3000])
+@pytest.mark.parametrize("new", [0, 3, 200])
+def test_another_tab_and_back_with_texts_forgotten_keeps_the_place(chat, up, new):
+    c = chat(of_long_answers(), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    if up: c.wheel(300, 300, up)
+    c.wait(500)
+    before, img = read(c), c.shot()
+    away(c)
+    if new: c.append([r for i in range(new) for r in think(f"new {i}")])
+    c.wait(1500)
+    back(c, "anew")
+    assert read(c) == before
+    assert c.shot().crop((0, 0, 1300, 1000)).tobytes() == img.crop((0, 0, 1300, 1000)).tobytes()
+
+
+@pytest.mark.parametrize("new", [0, 40])
+def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
+    c = chat(of_long_answers(), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 3000)
+    c.wait(500)
+    before = read(c)
+    for _ in range(2):
+        away(c)
+        if new: c.append([r for i in range(new) for r in think(f"new {i}")])
+        c.wait(500)
+        c.step("copy")
+        c.step("hide")
+        if new: c.append([r for i in range(new) for r in think(f"newer {i}")])
+        c.wait(500)
+        back(c)
+        assert read(c) == before
+
+
+@pytest.mark.parametrize("reloads", [1, 2])
+def test_a_chat_not_seen_since_a_restart_keeps_its_place_through_a_mod_reload(chat, reloads):
+    c = chat(of_long_answers(40), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 3000)
+    c.wait(500)
+    before = read(c)
+    c.step("state", "focused", {"pane": "p9", "tab": "b"})
+    c.step("restart")
+    c.wait(1000)
+    for _ in range(reloads):
+        c.step("copy")
+        c.wait(500)
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(1500)
+    assert read(c) == before
+
+
+@pytest.mark.parametrize("key, way", [("pagedown", 1), ("pageup", -1)])
+def test_a_page_right_after_coming_back_or_new_rows_stays(chat, key, way):
+    c = chat(of_long_answers(), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 5000)
+    c.wait(500)
+    at = c.probe()["scroll"]
+    away(c)
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.step("show")
+    c.wait(300)
+    c.keys(key)
+    c.wait(1000)
+    assert round(c.probe()["scroll"]["y"] - at["y"]) == round(way * at["h"] * 0.9)
+    # Rows above go as new ones come: the place is held anew.
+    c.append([r for i in range(40) for r in think(f"new {i}")])
+    c.wait(500)
+    at = c.probe()["scroll"]
+    c.keys(key)
+    c.wait(1000)
+    assert round(c.probe()["scroll"]["y"] - at["y"]) == round(way * at["h"] * 0.9)
+
+
+def test_a_message_landing_in_a_chat_hidden_soon_after_it_was_opened_anew_never_brings_its_top(chat):
+    c = chat(of_long_answers(), size=(500, 700), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.append(user("one"))
+    c.wait(100)
+    c.resize(1000, 700)
+    c.step("copy")
+    c.wait(700)
+    away(c)
+    c.append(think("two"))
+    back(c)
+    c.step("copy")
+    c.wait(700)
+    c.step("hide")
+    c.append(user("three") + say("four " * 900))
+    c.wait(200)
+    c.step("show")
+    c.wait(1000)
+    p = c.probe()
+    assert (p["until"], p["scroll"]["y"] > p["scroll"]["c"] / 2) == (None, True)
 
 
 def big():

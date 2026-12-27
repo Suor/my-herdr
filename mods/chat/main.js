@@ -509,11 +509,11 @@ function askBox(terminal) {
 // Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
 const POS = "positions", KEEP = 50;
 function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
-function savePos(path, { y, h, c, w, place, first, until }) {
+function savePos(path, { y, h, c, w, place, row, first, until, unseen, n }) {
   let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
   const was = all[path];
-  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until) return;
-  all[path] = { y, h, c, w, place, first, until, at: Date.now() };
+  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until && was.unseen === unseen && was.n === n) return;
+  all[path] = { y, h, c, w, place, row, first, until, unseen, n, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
   localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
 }
@@ -694,9 +694,10 @@ export default class Chat extends View {
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
       if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
       if (!this.restore && this.rows.length && this.shown()) {
-        this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place: this.scroll.place?.() };
+        const place = this.scroll.place?.();
+        this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
-        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until });
+        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length });
       }
       // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
       const s = this.session;
@@ -776,7 +777,9 @@ export default class Chat extends View {
     const typed = old.input.content();
     if (typed.text) this.input.set_value(typed);
     // The old scroll area went with its copy: scrolling to a placeholder spanning the old view puts it back.
-    if (this.view?.y > 0 && this.view.h > 0) this.hold(this.view, cx);
+    // One not shown yet was still to go to its place.
+    const view = this.view ?? old.restore;
+    if (view?.y > 0 && view.h > 0) this.hold(view, cx);
     old.session = null; old.stick = false;
     LAST.set(this.session.terminal, this);
     this.follow(this.session, cx);
@@ -790,7 +793,7 @@ export default class Chat extends View {
 
   // Keeps the reader's place while the texts are laid out again: a placeholder spanning the view keeps the
   // content from being cut shorter than it, and the chat stays transparent until the content is back.
-  // At another width those pixels are elsewhere: the place itself is returned to, until the height settles.
+  // At another width, with rows gone above or more come below, those pixels are elsewhere: the place itself is returned to, until the height settles.
   hold(view, cx) {
     this.restore = view;
     this.scroll.scroll_to_item(1);
@@ -799,10 +802,12 @@ export default class Chat extends View {
       if (!this.shown()) return;
       until ??= Date.now() + 1000;
       const w = this.scroll.viewport_size().width, c = this.scroll.content_size().height;
-      if (w && w !== view.w) {
-        this.minH = null; this.restore = { y: 0, h: 0 };
-        if (!view.place || !this.scroll.go_to_place) this.stick = true;
-        else if (!this.stick) this.scroll.go_to_place(view.place);
+      const k = this.drawn().indexOf(view.row), moved = k >= 0 && view.place?.[1] && view.place[1][0] !== k;
+      const place = moved ? [[0, 0], [k, view.place[1][1]], ...view.place.slice(2)] : view.place;
+      if (w && (w !== view.w || moved || view.more)) {
+        this.minH = null; this.restore = { y: 0, h: 0, row: view.row };
+        if (!place || !this.scroll.go_to_place) this.stick = true;
+        else if (!this.stick) this.scroll.go_to_place(place);
         still = c === was ? still + 1 : 0; was = c;
         if (this.stick || still > 3 || Date.now() > until) { this.restore = null; task.cancel(); }
         return cx.notify();
@@ -902,9 +907,17 @@ export default class Chat extends View {
     }
     if (named) localStorage.setItem(NAMES, JSON.stringify(Object.fromEntries(Object.entries(names).slice(-500))));
     this.error = null;
+    // New rows push old ones out above: what is read stays by its row, not by its pixels.
+    const place = this.scroll.place?.(), read = this.stick ? null : this.restore ? this.restore.row : this.drawn()[place?.[1]?.[0]];
+    if (read != null && read < this.firstDrawn()) { this.drawPast(read, DRAWN * 2 / 3); this.pinned = this.rowAbove(read, DRAWN / 3); }
+    const moved = this.first !== this.firstDrawn();
     this.syncViews(cx, before - 1);
+    this.first = this.firstDrawn();
+    if (read != null && moved && !this.restore) this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(read), place[1][1]], ...place.slice(2)]);
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
-    if (pos && pos.c - pos.y - pos.h > 1) { this.stick = false; this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold(pos, cx); }
+    // What came since it was last seen is still to be read, also by one who was at the end.
+    const more = pos?.n < this.rows.length;
+    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold({ ...pos, more }, cx); }
     cx.notify();
     if (s.size < total) return this.read(s, cx);
   }
