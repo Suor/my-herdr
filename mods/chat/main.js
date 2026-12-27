@@ -872,11 +872,13 @@ export default class Chat extends View {
   logTerminal() {
     const t = this.session?.terminal, was = this.screen;
     if (!t || !this.shown() || Date.now() - (was?.at ?? 0) < 500) return;
-    const total = terminalRows(t, 0, 0)?.total;
+    const { total, version } = terminalRows(t, 0, 0) ?? {};
     if (!total) return;
+    // Rows are thousands of cells to copy: not again while nothing came.
+    if (version != null && version === was?.version) { was.at = Date.now(); return; }
     const lines = terminalRows(t, Math.max(0, total - 60), 60).rows.map((r) => r.cells.map((c) => c.text).join(""));
     const changed = lines.filter((s, i) => s !== was?.lines[i]).length;
-    this.screen = { at: Date.now(), lines };
+    this.screen = { at: Date.now(), version, lines };
     if (changed) this.log("terminal", { total, changed, draft: promptBox(t)?.draft.length });
   }
 
