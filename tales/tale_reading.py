@@ -44,6 +44,27 @@ def test_another_tab_and_back_keeps_the_place(chat):
     assert c.shot().crop((0, 0, 1400, 1600)).tobytes() == img.crop((0, 0, 1400, 1600)).tobytes()
 
 
+@pytest.mark.parametrize("new", [0, 30])
+def test_a_long_session_restarted_in_a_hidden_tab_opens_where_it_was_read(chat, new):
+    # Longer than is read at once: what is read comes in parts.
+    c = chat(session([r for i in range(400) for r in tools("Bash") + say(f"answer {i} " + "word " * 2500)], done()), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(1500)
+    c.wheel(300, 300, 9000)
+    c.wait(800)
+    before = read(c)
+    away(c)
+    if new: c.append([r for i in range(new) for r in think(f"new {i}")])
+    c.step("restart")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p9", "tab": "b"})
+    c.step("hide")
+    c.wait(2500)
+    back(c)
+    assert read(c) == before
+
+
 def of_long_answers(n=400):
     return session([r for i in range(n) for r in tools("Bash") + say("\n\n".join(f"part {i} {k} " + "word " * 50 for k in range(20)) if i % 4 == 0 else f"answer {i}")], done())
 

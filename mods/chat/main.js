@@ -904,12 +904,19 @@ export default class Chat extends View {
   }
 
   async read(s, cx) {
-    const r = await transcript(s.machine, ["rows", s.path, String(s.size)], { timeout: 60000 });
-    if (this.session !== s || r.code !== 0) return;
-    const [head, ...lines] = r.stdout.split("\n");
-    const [at, total] = head.split(" ").map(Number);
-    if (total < s.size) { s.size = 0; this.rows = []; return this.read(s, cx); }
-    if (at === s.size) return;
+    const from = s.size, lines = [];
+    // A long one comes in parts: its rows are shown once all are here, or the place read last would be looked for among a few.
+    let at = from, total;
+    do {
+      const r = await transcript(s.machine, ["rows", s.path, String(at)], { timeout: 60000 });
+      if (this.session !== s || s.size !== from || r.code !== 0) return;
+      const [head, ...part] = r.stdout.split("\n"), was = at;
+      [at, total] = head.split(" ").map(Number);
+      if (total < from) { s.size = 0; this.rows = []; return this.read(s, cx); }
+      if (at === was) break;
+      for (const line of part) lines.push(line);
+    } while (at < total);
+    if (at === from) return;
     s.size = at;
     const before = this.rows.length;
     const back = [];
@@ -953,7 +960,6 @@ export default class Chat extends View {
     const more = pos?.n < this.rows.length;
     if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold({ ...pos, more }, cx); }
     cx.notify();
-    if (s.size < total) return this.read(s, cx);
   }
 
   // Takes the message a new row shows off the pending ones, by its words: Claude keeps no record of some
