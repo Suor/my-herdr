@@ -71,10 +71,11 @@ def tell(who, t, wrong, before, now, trail):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("dir", nargs="?", type=Path, default=LOGS)
-    p.add_argument("--since", default="00:00", help="today, HH:MM")
+    p.add_argument("--since", default="00:00", help="HH:MM, of yesterday if it is still to come")
     p.add_argument("--follow", action="store_true", help="wait for the first one")
     o = p.parse_args()
     since = time.mktime(time.strptime(time.strftime("%F ") + o.since, "%Y-%m-%d %H:%M")) * 1000
+    if since > time.time() * 1000: since -= 86400e3
     while True:
         found = [(who, *u) for who, list in events(o.dir) for u in unasked(list) if u[0] >= since]
         for u in sorted(found, key=lambda u: u[1]): tell(*u)
