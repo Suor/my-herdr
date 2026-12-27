@@ -651,11 +651,12 @@ export default class Chat extends View {
       const ids = this.input.tokens().map((s) => s.token.id).join();
       if (ids !== this.tokenIds) { this.tokenIds = ids; cx.notify(); }
       // A known command typed out to its space becomes a chip, as a completed one does.
-      const typed = this.input.value().match(/^\/([\w:.-]+)\s/)?.[1];
-      if (this.input.value().startsWith("/")) this.loadCommands(cx);
-      if (typed && !this.input.tokens().some((s) => s.range.start === 0) && this.commands().some((c) => c.name === typed || c.aliases?.includes(typed))) this.chipCommand(typed);
-      // The suggestions follow every key while a command is typed, and go with the slash.
-      if (this.input.value().startsWith("/") || this.slashShown) { this.slashShown = this.input.value().startsWith("/"); cx.notify(); }
+      const cursor = this.input.selected_range().end, word = this.slashWord(cursor);
+      const typed = this.slashWord(cursor - 1, true) ?? this.slashWord(this.input.value().search(/\s/), true);
+      if (word || typed) this.loadCommands(cx);
+      if (typed && this.commands().some((c) => c.name === typed.name || c.aliases?.includes(typed.name))) this.chipCommand(typed, typed.name);
+      // The suggestions follow every key while a command is typed, and go with it.
+      if (word || this.slashShown) { this.slashShown = Boolean(word); cx.notify(); }
     });
     this.input.on("focus", () => { this.inputFocused = true; });
     this.input.on("blur", () => { this.inputFocused = false; });
@@ -2055,29 +2056,38 @@ export default class Chat extends View {
     }).catch((e) => console.error(`chat: no commands from the agent: ${e}`));
   }
 
-  // What a "/name" being typed could be, the input holding only it, no chip yet: matched as Claude's own menu does, from
-  // the start of a name or an alias, then from a word inside one, separators aside.
+  // The "/name" ending at `end`, anywhere in the message, no chip yet; `spaced`: only with a space after it.
+  slashWord(end, spaced) {
+    const text = this.input.value(), name = text.slice(0, Math.max(end, 0)).match(/(?:^|\s)\/([\w:.-]*)$/)?.[1];
+    if (name == null || !(spaced ? /^\s/ : /^(\s|$)/).test(text.slice(end))) return null;
+    const start = end - name.length - 1;
+    return this.input.tokens().some((s) => s.range.start <= start && start < s.range.end) ? null : { start, end, name };
+  }
+
+  // What a "/name" being typed could be: matched as Claude's own menu does, from the start of a name or an alias, then
+  // from a word inside one, separators aside.
   slashMatches() {
-    const m = this.input.value().match(/^\/([\w:.-]*)$/);
-    if (!m || this.input.tokens().length) return [];
-    const bare = (s) => s.toLowerCase().replace(/[:_-]/g, ""), typed = bare(m[1]);
+    const word = this.slashWord(this.input.selected_range().end);
+    if (!word) return [];
+    const bare = (s) => s.toLowerCase().replace(/[:_-]/g, ""), typed = bare(word.name);
     const rank = (c) => Math.min(...[c.name, ...(c.aliases ?? [])].map((n) =>
       bare(n).startsWith(typed) ? 0 : n.split(/[:_-]/).some((_w, i, all) => bare(all.slice(i).join("")).startsWith(typed)) ? 1 : 2));
     return this.commands().map((c) => [rank(c), c]).filter(([r]) => r < 2)
       .sort(([a, x], [b, y]) => a - b || (x.name < y.name ? -1 : 1)).map(([, c]) => c);
   }
 
-  chipCommand(name) {
-    const text = this.input.value(), end = text.match(/^\/[\w:.-]*/)[0].length, sel = this.input.selected_range();
-    const rest = text.slice(end).replace(/^\s?/, " "), shift = name.length + 1 - end + (text.slice(end).match(/^\s/) ? 0 : 1);
-    this.input.set_value({ text: `/${name}${rest}`, tokens: [{ range: { start: 0, end: name.length + 1 }, token: { id: "cmd", text: `/${name}`, label: `/${name}` } }] });
-    const at = Math.max(sel.end + shift, name.length + 2);
+  chipCommand({ start, end }, name) {
+    const text = `/${name}`, after = start + text.length, cursor = this.input.selected_range().end;
+    this.input.replace_range_with_token({ start, end }, { id: `cmd-${Date.now()}`, text, label: text });
+    this.input.set_selected_range({ start: after, end: after });
+    if (!/^\s/.test(this.input.value().slice(after))) this.input.replace(" ");
+    const at = Math.max(cursor + after - end, after + 1);
     this.input.set_selected_range({ start: at, end: at });
   }
 
   complete(cx) {
     const [first] = this.slashMatches();
-    if (first) { this.chipCommand(first.name); cx.notify(); }
+    if (first) { this.chipCommand(this.slashWord(this.input.selected_range().end), first.name); cx.notify(); }
   }
 
   // Files still in the text, named as their tokens are.

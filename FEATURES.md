@@ -121,9 +121,11 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     vanish. Only on the dialog's "Type something…" option it shows, and Enter sends its text into that option. The
     input comes back with what it held. **[t]** (`mods/chat`)
 
-44. A slash command opening a message is a chip too, in the bubble and in the input. Typing `/` lists, over the chat without moving it, the agent's
+44. A slash command opening a message is a chip too, in the bubble and in the input, where one inside the message is as well. Typing `/` at any
+    place of the message lists, over the chat without moving it, the agent's
     commands (its own, skills, custom ones, the project's), each with its aliases
-    and what it does, as Claude Code itself lists them; matched from the start of a name, an alias or a word in one; Tab takes the first. Ready for other
+    and what it does, as Claude Code itself lists them; matched from the start of a name, an alias or a word in one; Tab takes the first and
+    leaves the rest of the message as it is. Ready for other
     agents than Claude (Codex) to bring their own list. (`mods/chat`)
 47. Settings, a gear at the input's right end, level with its first line, as far from the side as from the top and bottom: for Claude's edits, new files, files changed by commands, and any of them
     outside the project folder (the terser of the two wins): the diff, only its header line (`show` opens one), or nothing.

@@ -114,6 +114,61 @@ def test_a_typed_out_command_becomes_a_chip(chat):
     assert (p["input"], p["tokens"]) == ("/clear x", ["/clear"])
 
 
+@pytest.mark.parametrize("before, after", [("look ", ""), ("глянь ", ""), ("one\n", ""), ("look ", " and tell")])
+def test_tab_completes_a_command_anywhere_in_a_message(chat, before, after):
+    c = chat(TALK)
+    for k, line in enumerate(before.split("\n")):
+        if k: c.keys("shift-enter")
+        c.type(line)
+    c.type(after)
+    c.keys(" ".join(["left"] * len(after)) or "end")
+    c.type("/compa")
+    c.keys("tab")
+    c.type("x")
+    p = c.probe()
+    assert (p["input"], p["tokens"]) == (f"{before}/compact x{after.strip() and after[1:]}", ["/compact"])
+
+
+def test_a_second_command_keeps_the_first(chat):
+    c = chat(TALK)
+    c.type("/compa")
+    c.keys("tab")
+    c.type("then /ren")
+    c.keys("tab")
+    c.type("x")
+    p = c.probe()
+    assert (p["input"], p["tokens"]) == ("/compact then /rename x", ["/compact", "/rename"])
+
+
+def test_a_command_typed_out_inside_a_message_becomes_a_chip(chat):
+    c = chat(TALK)
+    c.type("first /clear ")
+    c.wait(500)
+    c.type("x")
+    p = c.probe()
+    assert (p["input"], p["tokens"]) == ("first /clear x", ["/clear"])
+
+
+def test_a_path_is_no_command(chat):
+    c = chat(TALK)
+    c.type("see /tmp/clear src/clear /tmp x")
+    c.keys("tab")
+    p = c.probe()
+    assert (p["input"], p["tokens"]) == ("see /tmp/clear src/clear /tmp x", [])
+
+
+def test_slash_suggestions_show_inside_a_message(chat):
+    c = chat(TALK, size=(700, 500))
+    c.type("look ")
+    before = len(ink(c.shot(), (0, 0, 700, 430)))
+    c.type("/ren")
+    c.wait(500)
+    shown = len(ink(c.shot(), (0, 0, 700, 430)))
+    c.type("zzz")
+    c.wait(300)
+    assert (shown > before, len(ink(c.shot(), (0, 0, 700, 430)))) == (True, before)
+
+
 def test_the_gear_is_as_far_from_the_side_as_from_the_top_and_bottom(chat):
     c = chat(TALK, size=(700, 500))
     img = c.shot()
