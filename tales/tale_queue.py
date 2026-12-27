@@ -218,3 +218,25 @@ def test_a_message_sent_scrolled_up_counts_at_once(chat):
     c.wait(500)
     seen.append(c.probe()["nexts"])
     assert seen == ["", "1 mine", "1 mine", "1 mine"]
+
+
+def test_a_message_sent_at_the_end_never_shakes_the_chat(chat):
+    c = chat(session([r for i in range(20) for r in user(f"question {i}") + say(f"text {i} " * 60)], done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    ys = [c.probe()["scroll"]["y"]]
+
+    def watch(frames):
+        for _ in range(frames):
+            c.wait(16)
+            ys.append(c.probe()["scroll"]["y"])
+
+    c.type("hello")
+    c.step("keys", "enter")
+    watch(8)
+    c.append(user("hello"))
+    watch(20)
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    watch(10)
+    assert ys == sorted(ys)

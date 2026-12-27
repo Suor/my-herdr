@@ -751,6 +751,8 @@ export default class Chat extends View {
       if (claudeIn(p)) this.away = 0;
       else if (viewed && (this.away ??= p.program?.key ? -13 : null) != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
+      // A command may start no turn.
+      if (this.starting && (status === "working" || Date.now() - this.starting > 3000)) { this.starting = null; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
       const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal) : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
@@ -938,6 +940,7 @@ export default class Chat extends View {
     const k = this.pending.findIndex((p) => words(p) === words(text));
     const gone = this.pending.splice(0, Math.max(k, 0) + 1);
     for (const p of gone) this.queued.delete(p);
+    if (gone.length) this.starting = Date.now();
     return gone.at(-1);
   }
 
@@ -1930,6 +1933,7 @@ export default class Chat extends View {
     const empty = !this.session ? "No terminal here"
       : this.error ?? (!rows.length ? "…" : null);
     const anchor = this.restore ?? this.target;
+    const busy = ((this.status === "working" || this.starting) && !this.rows.idle) || this.pending.length > 0;
     return v_flex().id("chat").key_context((this.upTakes = this.canUnqueue()) ? "Chat Unqueue" : "Chat").track_focus(this.focus).size_full()
       .on_drop((e, cx) => this.drop(e.paths, cx))
       .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
@@ -1964,8 +1968,9 @@ export default class Chat extends View {
           .child(v_flex().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
             .map((el) => this.placeRows(el))
             .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
-            .when(this.until == null && ((this.status === "working" && !this.rows.idle) || this.pending.length > 0), (el) => el.child(h_flex().w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
-              .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
+            // Its room is always there: the status comes and goes, and the chat would move with it.
+            .when(this.until == null, (el) => el.child(h_flex().opacity(busy ? 1 : 0).w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
+              .when(busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))
       .child(this.over)

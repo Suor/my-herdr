@@ -296,3 +296,20 @@ def test_a_dialog_stands_apart_from_the_chat(chat):
     from collections import Counter
     [(common, _)] = Counter(img.crop(tuple(v * 2 for v in q)).get_flattened_data()).most_common(1)
     assert (common == page, c.probe()["ask"]) == (False, True)
+
+
+@pytest.mark.parametrize("up", [0, 20, 1500])
+def test_claude_stopping_and_going_on_never_moves_the_chat(chat, up):
+    c = chat(session(long()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    if up:
+        c.wheel(300, 300, up)
+        c.wait(300)
+    ys = [c.probe()["scroll"]]
+    for status in ("blocked", "working", "idle", "working"):
+        c.step("state", "panes", [{**PANE, "status": status}])
+        c.wait(300)
+        ys.append(c.probe()["scroll"])
+    assert ys == ys[:1] * 5

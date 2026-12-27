@@ -79,7 +79,7 @@ def test_a_click_gives_the_keyboard_to_the_input(chat):
 def test_a_selection_stays_on_its_text_in_every_frame_of_a_scroll(chat):
     c = chat(session(user("go"), say("\n\n".join(f"part {i} " + "of the text " * 30 for i in range(30))), done()))
     c.wait(500)
-    c.drag((60, 300), (200, 300))
+    c.drag((60, 263), (200, 263))
     c.wait(500)
 
     def selected(img):
