@@ -534,6 +534,9 @@ const claudeIn = (p) => p?.program?.key ? p.program.key === "claude" : p?.app ==
 
 const QUIT_MS = 1500;
 
+// The room for "Working…" under the rows.
+const FOOT = 36;
+
 // A slash command opening a message: Claude's own, a skill's or a custom one.
 const SLASH_RE = /^\/[\w:.-]+(?=\s|$)/;
 // Slash commands by agent: `ask` has it list them, run in the session's folder on its machine; `terminal`: those it
@@ -735,7 +738,11 @@ export default class Chat extends View {
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
       if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
-      if (this.stick && !this.restore && !this.atBottom()) this.page(Infinity, cx);
+      // One's own message is known by its pixels: it goes up by as much as the rows gone above took.
+      const lift = this.lift, laid = lift && this.scroll.place?.()?.[1]?.[0] === lift.k;
+      if (laid) for (const m of ["cap", "mine"]) if (this[m] != null) this[m] -= lift.y - o;
+      if (laid || lift && Date.now() - lift.at > 300) this.lift = null;
+      if (this.stick && !this.restore && !this.lift && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
       const p = panesNow().find((p) => p.pane === pane), status = p?.status;
       // Herdr keeps this copy while the pane shows its terminal: shown again, it takes the draft back.
@@ -913,7 +920,7 @@ export default class Chat extends View {
     if (back.length) this.giveBack(back, cx);
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
-    if (before && this.follows() && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
+    if (before && this.follows() && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height - FOOT; this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
     let named = false;
@@ -930,12 +937,17 @@ export default class Chat extends View {
     this.error = null;
     if (!before) this.tuck(cx, true);
     // New rows push old ones out above: what is read stays by its row, not by its pixels.
-    const place = this.scroll.place?.(), read = this.stick ? null : this.restore ? this.restore.row : this.drawn()[place?.[1]?.[0]];
-    if (read != null && read < this.firstDrawn()) { this.drawPast(read, DRAWN * 2 / 3); this.pinned = this.rowAbove(read, DRAWN / 3); }
+    // Until rows changed before are laid out, the place told is among the old ones.
+    const place = this.lift?.place ?? this.scroll.place?.(), read = this.lift?.row ?? (this.restore ? this.restore.row : this.drawn()[place?.[1]?.[0]]);
+    if (!this.stick && read != null && read < this.firstDrawn()) { this.drawPast(read, DRAWN * 2 / 3); this.pinned = this.rowAbove(read, DRAWN / 3); }
     const moved = this.first !== this.firstDrawn();
     this.syncViews(cx, before - 1);
     this.first = this.firstDrawn();
-    if (read != null && moved && !this.restore) this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(read), place[1][1]], ...place.slice(2)]);
+    const k = this.drawn().indexOf(read);
+    if (k >= 0 && moved && !this.restore) {
+      this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now() };
+      this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
+    }
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
@@ -1397,7 +1409,7 @@ export default class Chat extends View {
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.letGo(cx);
     this.pending.push(text);
-    if (this.follows()) { this.mine = this.cap = this.scroll.content_size().height; this.stick = true; }
+    if (this.follows()) { this.mine = this.cap = this.scroll.content_size().height - FOOT; this.stick = true; }
     else { this.unseen = true; this.readAt = Date.now(); }
     // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
     if (images.length) this.sent.set(text, images.filter(({ a }) => a.n).map(({ a: { file, name } }) => ({ file, name })));
@@ -2010,7 +2022,7 @@ export default class Chat extends View {
             .map((el) => this.placeRows(el))
             .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
             // Its room is always there: the status comes and goes, and the chat would move with it.
-            .when(this.until == null, (el) => el.child(h_flex().opacity(busy ? 1 : 0).w_full().max_w(900).px(24).py(8).gap(8).items_center().text_size(13).text_color(t.dim)
+            .when(this.until == null, (el) => el.child(h_flex().opacity(busy ? 1 : 0).w_full().max_w(900).h(FOOT).px(24).gap(8).items_center().text_size(13).text_color(t.dim)
               .when(busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))

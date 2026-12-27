@@ -132,7 +132,7 @@ def test_going_up_the_message_answered_shows_at_the_top_in_one_line(chat):
 def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is_at_the_top(chat):
     c = chat(session(long(), done()))
     c.wait(500)
-    top = c.probe()["scroll"]["c"]
+    mine = c.probe()["rows"]
     c.append(user("my next question"))
     c.wait(500)
     assert at_end(c.probe())
@@ -141,14 +141,32 @@ def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is
     assert (at_end(c.probe()), new_badge(c)) == (True, None)
     c.append(say("a long answer " * 400))
     c.wait(1000)
-    y = c.probe()["scroll"]["y"]
-    assert (0 <= y - top <= 12, new_badge(c) is not None) == (True, True)
+    p = c.probe()
+    assert (p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (mine, True, True)
+
+
+@pytest.mark.parametrize("scale", [1, 1.2])
+def test_the_message_stops_at_the_top_in_a_long_session_too(chat, scale):
+    # Each new row takes one off the top of those drawn.
+    c = chat(session(*[say(f"answer {i} " * 60) for i in range(500)], done()))
+    c.wait(500)
+    c.step("zoom", scale)
+    c.wait(500)
+    c.append(user("my next question"))
+    c.wait(500)
+    for i in range(40):
+        c.append(say(f"a short line {i}"))
+        c.wait(150)
+    c.wait(500)
+    p = c.probe()
+    row, share = p["place"][1][:2]
+    assert (p["first"] + row, share < 0.05) == (500, True)
 
 
 def test_back_at_the_end_the_answer_is_followed_again_until_the_message_is_at_the_top(chat):
     c = chat(session(long(), done()))
     c.wait(500)
-    top = c.probe()["scroll"]["c"]
+    mine = c.probe()["rows"]
     c.append(user("my next question"))
     c.append(say("a short start"))
     c.wait(800)
@@ -157,8 +175,8 @@ def test_back_at_the_end_the_answer_is_followed_again_until_the_message_is_at_th
     c.wait(500)
     c.append(say("a long answer " * 400))
     c.wait(1000)
-    y = c.probe()["scroll"]["y"]
-    assert (0 <= y - top <= 12, new_badge(c) is not None) == (True, True)
+    p = c.probe()
+    assert (p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (mine, True, True)
 
 
 @pytest.mark.parametrize("last", ["| a | b |\n|---|---|\n" + "| x | y |\n" * 40, "```\n" + "code line\n" * 50 + "```"])
