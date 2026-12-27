@@ -825,9 +825,10 @@ export default class Chat extends View {
     this.restore = view;
     this.scroll.scroll_to_item(1);
     let until = null, was = null, still = 0, byRow = view.more;
+    const known = view.place?.[1] && this.scroll.go_to_place;
     const task = cx.timer.every(16, (cx) => {
       if (!this.shown()) return;
-      until ??= Date.now() + 1000;
+      until ??= Date.now() + (known ? 200 : 1000);
       const w = this.scroll.viewport_size().width, c = this.scroll.content_size().height;
       const k = this.drawn().indexOf(view.row), moved = k >= 0 && view.place?.[1] && view.place[1][0] !== k;
       const place = moved ? [[0, 0], [k, view.place[1][1]], ...view.place.slice(2)] : view.place;
@@ -840,9 +841,9 @@ export default class Chat extends View {
         return cx.notify();
       }
       const back = Math.abs(this.scroll.offset().y - view.y) < 1 && this.scroll.content_size().height >= view.c - 1;
-      // The rows may take another height than when it was saved: those pixels can show another row.
+      // The rows may take another height than when it was saved: those pixels can show another row, or be nowhere.
       const at = this.scroll.place?.()?.[1];
-      if (back && place?.[1] && at && (at[0] !== place[1][0] || Math.abs(at[1] - place[1][1]) > 0.01)) { byRow = true; until = Date.now() + 1000; return; }
+      if (known && (back ? at && (at[0] !== place[1][0] || Math.abs(at[1] - place[1][1]) > 0.01) : Date.now() > until)) { byRow = true; until = Date.now() + 1000; return; }
       if (back || Date.now() > until) { this.restore = null; task.cancel(); cx.notify(); }
     });
   }
@@ -2027,7 +2028,7 @@ export default class Chat extends View {
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
           // above pushes into the room left over, not into the rows on screen.
-          .child(v_flex().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
+          .child(v_flex().flex_none().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
             .map((el) => this.placeRows(el))
             .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
             // Its room is always there: the status comes and goes, and the chat would move with it.

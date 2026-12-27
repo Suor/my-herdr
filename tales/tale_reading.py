@@ -1,4 +1,5 @@
 """Working, showing again, size and speed: ../FEATURES.md 15, 33, 39, 40."""
+import json
 import time
 
 import pytest
@@ -82,6 +83,40 @@ def test_a_place_among_rows_of_other_heights_is_returned_to_by_its_row(chat):
     c.step("state", "focused", {"pane": "p1", "tab": "a"})
     c.wait(1500)
     assert (before[0] > 60, read(c)) == (True, before)
+
+
+def test_a_place_saved_squeezed_is_returned_to_by_its_row(chat, tmp_path):
+    c = chat(of_long_answers(600), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 9000)
+    c.wait(800)
+    before = read(c)
+    away(c)
+    [store] = [f for f in c.home.glob("**/store-*.json") if "positions" in f.read_text()]
+    kept = json.loads(store.read_text())
+    places = json.loads(kept["positions"])
+    # Only what is under the place had room: the rows over it hung above the top, out of reach.
+    [at] = places.values()
+    full = at["c"]
+    at.update(y=0, c=at["c"] - at["y"])
+    seeded = tmp_path / "c1/home" / store.relative_to(c.home)
+    seeded.parent.mkdir(parents=True)
+    seeded.write_text(json.dumps({**kept, "positions": json.dumps({str(c.transcript): at})}))
+    whole = c.transcript.rename(tmp_path / "whole")
+    c.transcript.write_text("")
+    d = chat([], pane="p1", transcript=str(c.transcript))
+    d.step("state", "panes", [{**PANE, "status": "idle"}])
+    # Laid out before the tab is looked at.
+    d.step("state", "focused", {"pane": "p9", "tab": "b"})
+    whole.replace(c.transcript)
+    d.wait(3000)
+    # All the rows can be reached, however little room was saved.
+    assert d.probe()["scroll"]["c"] > full * 0.9
+    d.step("state", "focused", {"pane": "p1", "tab": "a"})
+    d.wait(1500)
+    assert read(d) == before
 
 
 def of_long_answers(n=400):
