@@ -61,6 +61,75 @@ def test_images_follow_their_paragraph_in_one_row(chat, tmp_path):
     assert narrow[0][0][3] - narrow[0][0][1] < found[0][0][3] - found[0][0][1]
 
 
+RED, BLUE = (255, 0, 0), (0, 0, 255)
+
+
+def spots(img, color): return boxes(img, [color], share=0.05, tol=10)
+
+
+def text_tops(img):
+    """Where the lines on the left start, images apart: they are taller than any line."""
+    tops = [l[1] for l in ink(img, (0, 60, 60, 800)) if l[3] - l[1] < 40]
+    # The dot of an i is no line.
+    return [y for k, y in enumerate(tops) if not k or y - tops[k - 1] > 12]
+
+
+def test_an_image_read_shows_where_it_was_read(chat):
+    c = chat(session(user("look"), read_image("/x/a.png", "#ff0000"), tools("Bash"), say("It is red."), done()))
+    c.wait(1500)
+    img = c.shot()
+    [box] = spots(img, RED)
+    # Read, the image, Bash and the answer.
+    lines = text_tops(img)
+    assert [y < box[1] for y in lines] == [True, False, False]
+
+
+def test_an_image_the_answer_names_shows_there_only(chat):
+    c = chat(session(user("look"), read_image("/x/a.png", "#ff0000"), tools("Bash"), say("See `a.png`."), done()))
+    c.wait(1500)
+    img = c.shot()
+    [box] = spots(img, RED)
+    # The tool calls are one line again.
+    lines = text_tops(img)
+    assert [y < box[1] for y in lines] == [True, True]
+
+
+def test_an_image_read_again_shows_as_last_read_in_the_answer(chat):
+    c = chat(session(user("look"), read_image("/x/a.png", "#ff0000"), say("Next one."), read_image("/x/a.png", "#0000ff"), say("Now `a.png` is right."), done()))
+    c.wait(1500)
+    img = c.shot()
+    [red], [blue] = spots(img, RED), spots(img, BLUE)
+    lines = text_tops(img)
+    # Read, the first image, Next one, Read, the answer, the second.
+    assert ([y < red[1] for y in lines], [y < blue[1] for y in lines]) == ([True, False, False, False], [True] * 4)
+
+
+def test_an_image_in_sight_stays_there_until_scrolled_away(chat):
+    c = chat(session(user("look"), *[say(f"before {i}") for i in range(20)], read_image("/x/a.png", "#ff0000"), done()), size=(700, 700))
+    c.wait(1500)
+    c.wheel(300, 300, 30)
+    c.wait(500)
+    was = c.shot().crop((0, 0, 1300, 1000))
+    c.append(say("See `a.png`. " + "And more. " * 400) + done())
+    c.wait(1500)
+    assert c.shot().crop((0, 0, 1300, 1000)).tobytes() == was.tobytes()
+    c.wheel(300, 300, -900)
+    c.wait(1000)
+    seen = c.shot().crop((0, 0, 1300, 1000))
+    c.wait(500)
+    assert c.shot().crop((0, 0, 1300, 1000)).tobytes() == seen.tobytes()
+    c.wheel(300, 300, 5000)
+    c.wait(800)
+    red = []
+    for _ in range(12):
+        c.wait(300)
+        s = c.probe()["scroll"]
+        red += [round(s["y"] + b[1]) for b in spots(c.shot(), RED) if b[3] - b[1] > 150]
+        c.wheel(300, 300, -150)
+    # The one place left, whichever part of the chat is on screen.
+    assert len({y // 20 for y in red}) == 1
+
+
 def test_a_fourth_image_wraps(chat, tmp_path):
     files = []
     for k in range(4):

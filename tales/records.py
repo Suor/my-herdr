@@ -1,6 +1,9 @@
 """Claude Code transcript records, the few kinds the chat reads, for tales to write as a session would."""
 import base64
+import io
 import itertools
+
+from PIL import Image
 
 _ids = itertools.count(1)
 
@@ -36,6 +39,15 @@ def think(text):
 
 def tools(*names):
     return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"tu{next(_ids)}", "name": n, "input": {}} for n in names]}}]
+
+
+def read_image(path, color, size=(400, 300)):
+    """An image file Claude read, and got as it was then."""
+    out, tid = io.BytesIO(), f"tu{next(_ids)}"
+    Image.new("RGB", size, color).save(out, "PNG")
+    source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(out.getvalue()).decode()}
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": "Read", "input": {"file_path": path}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": [{"type": "image", "source": source}]}]}}]
 
 
 def edit(path, lines, old_start=1, new_start=None):

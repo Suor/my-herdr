@@ -39,8 +39,9 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 46. A file path in a message, dropped or typed, is a chip with the file name that opens the file, and the file shows
     over the text: an image as its thumbnail, any other as a sheet with its extension. A message naming more than
     eight files is a pasted log and stays as it is, as do code and things like `/api/users`.
-11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; images a tool read are not shown for it.
-12. Images in Claude's answer show after the paragraph naming them, small and in one row of same-height thumbnails
+11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; an image a tool read shows under it at once, as in
+    Claude, and goes from there when an answer names its file (12), once out of sight, so nothing read moves. **[t]**
+12. Images in Claude's answer show after the paragraph naming them, a file read several times as last read, small and in one row of same-height thumbnails
     (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw.
 13. A click on an image opens it in the viewer (below); closing it leaves the chat where it was.
 14. `!cmd` shows as the person's message and its output as a block, syntax-colored when the command tells the

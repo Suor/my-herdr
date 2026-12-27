@@ -272,12 +272,17 @@ function addRecord(rows, o) {
         if (t?.kind) rows.push(t); else if (t) rows.push(said = { kind: "user", text: t });
       }
       else if (b.type === "image") pics.push(userPic(b));
-      // Images a tool returned are its output, not the chat: kept aside for the answer that names their files.
-      else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") (rows.read ??= []).push({ data: c.source?.data, ref: c.source?.ref, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id) });
+      else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") {
+        const read = { kind: "image", data: c.source?.data, ref: c.source?.ref, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id), at: rows.length };
+        rows.push(read);
+        (rows.read ??= []).push(read);
+      }
     } else if (o.type === "assistant") {
       if (b.type === "text" && b.text.trim()) {
-        const images = (rows.read ?? []).filter((r) => r.path && !r.used && b.text.includes(baseName(r.path)));
-        for (const r of images) r.used = true;
+        // Images read before that the answer names, each file as last read: they go from there to their paragraph.
+        const last = new Map((rows.read ?? []).filter((r) => r.path && b.text.includes(baseName(r.path))).map((r) => [r.path, r]));
+        const images = [...last.values()].filter((r) => !r.named);
+        for (const r of images) { r.named = true; (rows.leaving ??= []).push(r); }
         rows.push({ kind: "text", text: dropStrayFence(b.text), images });
       }
       else if (b.type === "thinking" && b.thinking?.trim()) rows.push({ kind: "thinking", text: b.thinking });
@@ -696,6 +701,7 @@ export default class Chat extends View {
     cx.timer.every(150, (cx) => {
       this.applyShows(cx);
       if (this.canUnqueue() !== this.upTakes) cx.notify();
+      this.tuck(cx);
       if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
       if (this.dirty) {
         this.dirty--;
@@ -922,6 +928,7 @@ export default class Chat extends View {
     }
     if (named) localStorage.setItem(NAMES, JSON.stringify(Object.fromEntries(Object.entries(names).slice(-500))));
     this.error = null;
+    if (!before) this.tuck(cx, true);
     // New rows push old ones out above: what is read stays by its row, not by its pixels.
     const place = this.scroll.place?.(), read = this.stick ? null : this.restore ? this.restore.row : this.drawn()[place?.[1]?.[0]];
     if (read != null && read < this.firstDrawn()) { this.drawPast(read, DRAWN * 2 / 3); this.pinned = this.rowAbove(read, DRAWN / 3); }
@@ -1820,7 +1827,7 @@ export default class Chat extends View {
   allImages() {
     const out = [];
     for (const row of this.rows.slice(this.firstDrawn(), this.end())) {
-      const groups = row.kind === "image" ? [[{ row }]]
+      const groups = row.kind === "image" ? row.named ? [] : [[{ row }]]
         : row.kind === "user" ? [(row.pics ?? []).map((p) => ({ row: p, file: p.file })), namedFiles(row.text).files.filter((f) => PICTURE.test(f)).map((file) => ({ file }))]
         : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
       for (const g of groups) for (const p of g) { const a = p.file ? this.imageFile(p.file) : this.imageData(p.row); if (a) out.push(a); }
@@ -1837,7 +1844,7 @@ export default class Chat extends View {
   // Rows get their views here, outside render where views can't be made; the last row may have grown since it drew.
   // How a row shows: an edit as its kind is set, or more tersely as files outside the project are; one opened by a click whole.
   look(row) {
-    if (row?.kind !== "edit") return "diff";
+    if (row?.kind !== "edit") return row?.gone ? "hide" : "diff";
     const s = this.shows ??= diffsShown(), cwd = this.session?.cwd;
     const kind = s[row.shell ? "shell" : row.content != null ? "write" : "edit"];
     const look = cwd && !row.file.startsWith(cwd + "/") && STRICT.indexOf(s.outside) > STRICT.indexOf(kind) ? s.outside : kind;
@@ -1852,7 +1859,33 @@ export default class Chat extends View {
       let k = i - 1; while (this.look(this.rows[k]) === "hide") k--;
       return this.rows[k]?.kind !== "tools";
     }
-    return !(row?.kind === "image" && this.rows[i - 1]?.kind === "image");
+    if (row?.kind !== "image") return true;
+    let k = i - 1; while (this.look(this.rows[k]) === "hide") k--;
+    return this.rows[k]?.kind !== "image" || !this.rows[k].user !== !row.user;
+  }
+
+  // An image named by an answer goes from where it was read once that place is out of sight: what is read never moves.
+  tuck(cx, now) {
+    const rows = this.rows;
+    if (!rows.leaving?.length || !now && (this.restore || this.target || !this.shown())) return;
+    const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]];
+    if (!now && top == null) return;
+    // The place of one's own message is known by its pixels: nothing over it may go.
+    const own = this.mine == null ? -1 : this.pending.length ? Infinity : rows.findLastIndex((r) => r.kind === "user");
+    const sums = this.heights(), { h, k } = now ? {} : this.whereabouts(), end = now ? 0 : sums[top] + 1.5 * h / k;
+    const go = rows.leaving.filter((r) => now || r.at > own && (this.stick || r.at < top || sums[r.at] > end + sums[top + 1] - sums[top]));
+    if (!go.length) return;
+    rows.leaving = rows.leaving.filter((r) => !go.includes(r));
+    const from = Math.min(...go.map((r) => r.at));
+    for (const r of go) r.gone = true;
+    for (const r of rows.slice(from)) r.high = null;
+    this.summed = null;
+    if (now) return;
+    this.letGo(cx);
+    this.syncViews(cx, from);
+    this.first = this.firstDrawn();
+    if (!this.stick) this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(top), place[1][1]], ...place.slice(2)]);
+    cx.notify();
   }
 
   drawn() { return [...this.views.keys()].filter((i) => i >= this.first && i < this.end()).sort((a, b) => a - b); }
@@ -1917,10 +1950,10 @@ export default class Chat extends View {
   drawRow(i) {
     const row = this.rows[i], images = [{ row }];
     if (!row) return div();
-    for (let k = i + 1; row.kind === "image" && this.rows[k]?.kind === "image"; k++) images.push({ row: this.rows[k] });
+    for (let k = i + 1; row.kind === "image" && this.rows[k] && !this.head(k); k++) if (this.look(this.rows[k]) !== "hide") images.push({ row: this.rows[k] });
     if (row.kind === "tools") {
       const names = [...row.names];
-      for (let k = i + 1; this.rows[k] && !this.head(k) && this.rows[k].kind !== "image"; k++) names.push(...(this.rows[k].names ?? []));
+      for (let k = i + 1; this.rows[k] && !this.head(k); k++) names.push(...(this.rows[k].names ?? []));
       return div().w_full().max_w(900).px(24).py(6).child(this.renderRow({ kind: "tools", names }, i, theme(), images));
     }
     this.drawing = i;
