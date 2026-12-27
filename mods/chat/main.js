@@ -737,6 +737,7 @@ export default class Chat extends View {
       if (terminal) this.saveDraft(terminal);
       this.viewed = viewed;
       this.onScreen = viewed && this.shown();
+      if (this.onScreen) exists(`${CACHE}/updating`).then((on) => { if (on !== Boolean(this.updating)) { this.updating = on; cx.notify(); } });
       // A narrower pane makes the rows taller: a chat on screen at the bottom follows within a frame.
       // Hidden, it has no layout to follow, and many open chats would keep the app busy.
       if (p && !this.onScreen) { this.follower?.cancel(); this.follower = null; }
@@ -780,7 +781,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until", "fresh"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -1647,7 +1648,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
@@ -1982,6 +1983,9 @@ export default class Chat extends View {
         .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
+          // install.sh is about to replace the mod: whatever moves has a reason on screen.
+          .when(Boolean(this.updating), (el) => el.child(div().absolute().left(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
+            .bg(t.raised).border_1().border_color(t.input).text_color(t.dim).text_size(13).child("Updating…")))
           .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child(this.until != null ? "↓ Latest" : (this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)

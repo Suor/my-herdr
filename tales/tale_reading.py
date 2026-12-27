@@ -313,3 +313,17 @@ def test_claude_stopping_and_going_on_never_moves_the_chat(chat, up):
         c.wait(300)
         ys.append(c.probe()["scroll"])
     assert ys == ys[:1] * 5
+
+
+def test_a_mod_about_to_be_replaced_says_so_and_moves_nothing(chat):
+    c = chat(session(long(), done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    flag, seen = c.home / "cache/chat/updating", []
+    for act in (flag.touch, flag.unlink):
+        act()
+        c.wait(500)
+        p = c.probe()
+        seen.append((p["updating"], p["scroll"]))
+    assert seen == [(True, seen[0][1]), (False, seen[0][1])]

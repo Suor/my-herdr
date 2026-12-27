@@ -100,6 +100,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     or workspace and back, closing the image viewer, a mod reload, new rows, paging. Showing it again is as
     instant as the terminal. **[t]** for switches.
     Claude stopping and going on moves nothing either: "Working…" has its room at the end always. **[t]**
+    About to be replaced by a newer mod, it says "Updating…" over the input. **[t]**
 34. Zooming the window or narrowing the pane reflows without lag; in the same frame a chat at the end stays at the
     end, and one scrolled up keeps what is at its top there; bubbles take the new width both ways.
 35. The place is remembered from both the top and the bottom across restarts, so the height is known up front and
