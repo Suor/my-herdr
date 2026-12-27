@@ -1882,7 +1882,7 @@ export default class Chat extends View {
       .child(h_flex().gap(8).child(name).when(sum != null, (e) => e.child(div().text_color(t.dim).child(sum)))
         .when(sum == null, (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`-${del}`)))
         .when(row.open || !whole, (e) => e.child(div().id(`${id}-open`).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).child(row.open ? "hide" : "show")
-          .on_click((_e, cx) => { this.stick = false; row.open = !row.open; this.syncViews(cx, i); cx.notify(); }))))
+          .on_click((_e, cx) => { this.log("open", i); this.stick = false; row.open = !row.open; this.syncViews(cx, i); cx.notify(); }))))
       .when(whole, (el) => el.child(v_flex().mt(4).py(6).rounded(6).bg(CODE.bg).text_color(CODE.fg)
         .when(Boolean(row.ed), (e) => e.child(Editor.new(row.ed).bg(CODE.bg).text_color(CODE.fg).border_0()))
         // A host before read-only editors could be laid over: plain lines.
@@ -1891,7 +1891,7 @@ export default class Chat extends View {
         .when(Boolean(more), (e) => e.child(div().id(`${id}-more`).pl(16).text_color(CODE.dim).cursor_pointer().hover((s) => s.text_color(CODE.fg))
           .font_family(settings().font_family ?? "JetBrains Mono").child(more.text)
           // Opening it keeps the reader where they are rather than following the bottom.
-          .on_click((_e, cx) => { this.stick = false; withLines(row, !row.full); if (row.ed) this.editorOf(row); cx.notify(); })))));
+          .on_click((_e, cx) => { this.log("open", i); this.stick = false; withLines(row, !row.full); if (row.ed) this.editorOf(row); cx.notify(); })))));
   }
 
   renderRow(row, i, t, images) {

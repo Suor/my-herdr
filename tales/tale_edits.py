@@ -75,6 +75,23 @@ def test_fold_opens_and_closes_in_place(chat):
     assert [e["full"] for e in c.probe()["edits"]] == [False]
 
 
+def test_a_diff_opened_from_its_middle_keeps_what_is_read(chat):
+    c = chat(session(say("intro " * 200), edit(F, [f"+line {i}" for i in range(90)]), say("after " * 2000), done()))
+    c.wait(500)
+    c.wheel(300, 300, 9000)
+    img, [box] = code_boxes(c)
+    c.wheel(300, 300, -box[1] - 100)
+    # Long after the scroll: it is the click that opens it.
+    c.wait(1800)
+    was = c.probe()["scroll"]
+    img, [box] = code_boxes(c)
+    more = ink(img, (box[0], box[3] - 26, box[2], box[3]))[-1]
+    c.click(more[0] + 5, (more[1] + more[3]) // 2)
+    c.wait(500)
+    p = c.probe()
+    assert ([e["full"] for e in p["edits"]], p["scroll"]["y"], p["scroll"]["c"] > was["c"] + 1000) == ([True], was["y"], True)
+
+
 def test_the_file_in_a_header_looks_as_the_rest_of_it(chat):
     # It opens on a click, but nothing marks it out.
     c = chat(session(edit(F, [" a", "-b", "+c"]), done()))

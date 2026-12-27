@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 LOGS = Path.home() / ".config/herdr-app/cache/chat/moves"
-BY_HAND = {"wheel", "next", "goTo", "goToRow", "goToShare", "send"}
+BY_HAND = {"wheel", "next", "goTo", "goToRow", "goToShare", "send", "open"}
 
 
 def events(dir):
