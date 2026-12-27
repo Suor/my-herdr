@@ -805,7 +805,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -905,8 +905,10 @@ export default class Chat extends View {
         this.minH = null; this.restore = { y: 0, h: 0, row: view.row };
         if (!place || !this.scroll.go_to_place) this.stick = true;
         else if (!this.stick) this.scroll.go_to_place(place);
+        // Seen only once there: a frame of the top would flash by.
+        else if (!this.atBottom()) { const h = this.scroll.viewport_size().height; this.restore = { y: c - h, h, row: view.row }; this.scroll.scroll_to_item(1); }
         still = c === was && this.settled() ? still + 1 : 0; was = c;
-        if (this.stick || still > 3 || late) { this.restore = null; task.cancel(); }
+        if (this.stick && this.atBottom() || still > 3 || late) { this.restore = null; task.cancel(); }
         return cx.notify();
       }
       const back = Math.abs(this.scroll.offset().y - view.y) < 1 && this.scroll.content_size().height >= view.c - 1;
