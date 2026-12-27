@@ -2058,7 +2058,9 @@ export default class Chat extends View {
   firstDrawn() {
     // Opened at a remembered place, the rows drawn then stay drawn, however many came after.
     if (this.pinned != null && this.pinned < this.end()) return this.pinned;
-    return Math.min(this.rowAbove(this.end(), DRAWN), Math.max(0, this.end() - 1));
+    const first = Math.min(this.rowAbove(this.end(), DRAWN), Math.max(0, this.end() - 1));
+    // Rows above go many at a time: each going moves those below, and one's own message is to be found again.
+    return this.first < first && this.first >= this.rowAbove(this.end(), DRAWN * 1.25) ? this.first : first;
   }
 
   render() {
