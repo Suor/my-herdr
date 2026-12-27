@@ -639,7 +639,8 @@ export default class Chat extends View {
   }
 
   init(_props, cx) {
-    for (const k of ["attach", "takeOver", "hold", "slide", "drawPast", "page", "next", "goTo", "goToRow", "goToShare", "send"]) {
+    for (const k of ["attach", "takeOver", "hold", "slide", "drawPast", "page", "next", "goTo", "goToRow", "goToShare", "send",
+      "pageToOwn", "key", "interrupt", "openFind", "closeFind", "findUp", "findBack", "unqueue", "complete", "ctrlC", "ctrlD", "drop", "giveBack", "takeDraft", "leave", "openViewer"]) {
       const f = this[k];
       this[k] = (...args) => { this.log(k, /^(number|string)$/.test(typeof args[0]) ? String(args[0]) : undefined); return f.apply(this, args); };
     }
@@ -661,6 +662,7 @@ export default class Chat extends View {
     this.input.set_auto_grow(1, 8);
     // The thumbnails over the input follow its tokens: one deleted takes its image away.
     this.input.on("change", (_e, cx) => {
+      this.log("input", this.input.value().length);
       const ids = this.input.tokens().map((s) => s.token.id).join();
       if (ids !== this.tokenIds) { this.tokenIds = ids; cx.notify(); }
       // A known command typed out to its space becomes a chip, as a completed one does.
@@ -711,6 +713,9 @@ export default class Chat extends View {
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
       this.logView();
+      this.logTerminal();
+      const { start, end } = this.input.selected_range();
+      if (`${start}-${end}` !== this.cursor) this.log("cursor", this.cursor = `${start}-${end}`);
       this.saveLog();
       this.applyShows(cx);
       if (this.canUnqueue() !== this.upTakes) cx.notify();
@@ -848,6 +853,7 @@ export default class Chat extends View {
   logView() {
     const s = this.scroll, path = this.session?.path;
     if (!path) return;
+    if (this.sizes) { this.log("sizes", this.sizes); this.sizes = null; }
     if (path !== this.logged?.path) { this.logged = { path }; this.log("chat", { terminal: this.session.terminal, path }); }
     const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = panesNow().find((p) => p.pane === props()?.pane);
     const view = { y, h, c, w, rows, first: this.first, until: this.until, pinned: this.pinned, minH: this.minH, stick: this.stick, cap: this.cap, mine: this.mine, unseen: this.unseen,
@@ -857,6 +863,18 @@ export default class Chat extends View {
     this.logged.key = key;
     const [row, share] = this.scroll.place?.()?.[1] ?? [], i = this.drawn()[row], sums = this.heights();
     this.log("view", { ...view, row: i, share, at: sums[i] + share * (sums[i + 1] - sums[i]), own: this.rows.findLastIndex((r) => r.kind === "user") });
+  }
+
+  // How much of the terminal changed and how long Claude's draft is, read only while its tab is on screen.
+  logTerminal() {
+    const t = this.session?.terminal, was = this.screen;
+    if (!t || !this.shown() || Date.now() - (was?.at ?? 0) < 500) return;
+    const total = terminalRows(t, 0, 0)?.total;
+    if (!total) return;
+    const lines = terminalRows(t, Math.max(0, total - 60), 60).rows.map((r) => r.cells.map((c) => c.text).join(""));
+    const changed = lines.filter((s, i) => s !== was?.lines[i]).length;
+    this.screen = { at: Date.now(), lines };
+    if (changed) this.log("terminal", { total, changed, draft: promptBox(t)?.draft.length });
   }
 
   saveLog() {
@@ -1000,6 +1018,7 @@ export default class Chat extends View {
       const o = JSON.parse(line);
       if (o.type === "queue-operation") this.queueChanged(o, back); else addRecord(this.rows, o);
     } catch {}
+    if (this.rows.length > before) this.log("rows", { from: before, kinds: this.rows.slice(before).slice(-50).map((r) => r.kind).join(" ") });
     if (back.length) this.giveBack(back, cx);
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
@@ -2087,14 +2106,16 @@ export default class Chat extends View {
   drawRow(i) {
     const row = this.rows[i], images = [{ row }];
     if (!row) return div();
+    // Told of each draw anew, whether the height is another or not.
+    const sized = (s) => { const h = Math.round(s.height / (settings().zoom ?? 1)); if (row.drawn !== h) (this.sizes ??= {})[i] = row.drawn = h; };
     for (let k = i + 1; row.kind === "image" && this.rows[k] && !this.head(k); k++) if (this.look(this.rows[k]) !== "hide") images.push({ row: this.rows[k] });
     if (row.kind === "tools") {
       const names = [...row.names];
       for (let k = i + 1; this.rows[k] && !this.head(k); k++) names.push(...(this.rows[k].names ?? []));
-      return div().w_full().max_w(900).px(24).py(6).child(this.renderRow({ kind: "tools", names }, i, theme(), images));
+      return div().w_full().max_w(900).px(24).py(6).on_size_change(sized).child(this.renderRow({ kind: "tools", names }, i, theme(), images));
     }
     this.drawing = i;
-    try { return div().w_full().when(row.kind !== "edit", (e) => e.max_w(900)).px(24).py(6).child(this.renderRow(row, i, theme(), images)); }
+    try { return div().w_full().when(row.kind !== "edit", (e) => e.max_w(900)).px(24).py(6).on_size_change(sized).child(this.renderRow(row, i, theme(), images)); }
     finally { this.drawing = null; }
   }
 
@@ -2133,11 +2154,16 @@ export default class Chat extends View {
       // Any other Ctrl or Alt key nothing here takes is Claude's, as in its terminal; Herdr's own keys never get this far.
       .on_key_down((e, cx) => {
         const m = e.modifiers;
+        // What is typed can be a password: only that a key was pressed.
+        this.log("press", m.control || m.alt || e.keystroke.length > 1 ? e.keystroke : "a character");
         if ((!m.control && !m.alt) || this.finding) return;
         if (e.keystroke === "ctrl-d") this.ctrlD(cx); else this.key(e.keystroke);
         cx.stop_propagation();
       // The system sans ChatGPT asks for, Noto Sans here: code keeps the mono font it sets for itself.
       }).bg(t.background).text_color(t.foreground).font_family("Noto Sans")
+      .map((el) => ["left", "right", "middle"].reduce((el, b) => el
+        .on_mouse_down(b, (e) => this.log("mouse", `${b} down ${Math.round(e.position.x)},${Math.round(e.position.y)}`))
+        .on_mouse_up(b, (e) => this.log("mouse", `${b} up ${Math.round(e.position.x)},${Math.round(e.position.y)}`)), el))
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
