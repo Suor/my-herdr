@@ -318,6 +318,34 @@ def test_a_taller_pane_scrolled_up_still_shows_the_chat(chat):
     assert len(ink(c.shot(), (0, 0, 700, 1280))) > 10
 
 
+@pytest.mark.parametrize("by", ["chat", "terminal"])
+def test_a_message_sent_a_little_over_the_end_is_followed_once_scrolled_to(chat, by):
+    c = chat(session([r for i in range(30) for r in say(f"text {i} " * 60)], done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 60)
+    if by == "chat":
+        c.type("go")
+        c.keys("enter")
+        c.wait(200)
+    mine = c.probe()["rows"]
+    c.append(user("go"))
+    c.wait(500)
+    c.wheel(300, 300, -500)
+    c.wait(500)
+    c.append(say("first"))
+    c.wait(500)
+    p = c.probe()["scroll"]
+    assert round(p["c"] - p["y"] - p["h"]) == 0
+    for i in range(12):
+        c.append(say(f"answer {i} " * 60))
+        c.wait(200)
+    c.wait(500)
+    p = c.probe()
+    assert (p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (mine, True, True)
+
+
 def shown(c):
     """Text lines on screen over the input."""
     img = c.shot()
