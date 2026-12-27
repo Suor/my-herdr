@@ -4,13 +4,14 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState } from "gpui-base";
 import * as herdr from "herdr";
 import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
-import { writeFile, readFile, mkdir, exists } from "fs/promises";
+import { writeFile, readFile, readdir, unlink, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 
 // Rows drawn, newest back: a row weighs 1 and each diff line 1 more, as each costs a frame's script about a row's time.
 const DRAWN = 350;
 const CACHE = `${appHome()}/cache/chat`;
+const MOVES = `${CACHE}/moves`;
 const MOD = `${appHome()}/mods/chat`;
 
 // terminal → the chat that last showed it. Switching to the terminal and back makes a new copy:
@@ -638,6 +639,10 @@ export default class Chat extends View {
   }
 
   init(_props, cx) {
+    for (const k of ["attach", "takeOver", "hold", "slide", "drawPast", "page", "next", "goTo", "goToRow", "goToShare", "send"]) {
+      const f = this[k];
+      this[k] = (...args) => { this.log(k, /^(number|string)$/.test(typeof args[0]) ? String(args[0]) : undefined); return f.apply(this, args); };
+    }
     this.views = new Map(); // first row index of a drawn item → its Row
     this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
     this.sent = new Map(); // a pending message → its images, { file, name }
@@ -687,7 +692,10 @@ export default class Chat extends View {
       });
     });
     if (checking()) return;
-    cx.spawn(async (cx) => { await mkdir(CACHE, { recursive: true }).catch(() => {}); });
+    cx.spawn(async (cx) => {
+      await mkdir(MOVES, { recursive: true }).catch(() => {});
+      for (const f of await readdir(MOVES).catch(() => [])) if (parseInt(f) < Date.now() - 3 * 86400e3) await unlink(`${MOVES}/${f}`).catch(() => {});
+    });
     const old = LAST.get(props()?.terminal);
     if (old?.session?.path) this.takeOver(old, cx);
     else if (props()?.transcript) this.preview(props().transcript, cx); else this.attach(props()?.terminal, cx);
@@ -702,6 +710,8 @@ export default class Chat extends View {
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
+      this.logView();
+      this.saveLog();
       this.applyShows(cx);
       if (this.canUnqueue() !== this.upTakes) cx.notify();
       this.tuck(cx);
@@ -759,6 +769,7 @@ export default class Chat extends View {
         this.reflowed(cx);
         this.moveBar(cx);
         if (this.stick && this.onScreen && !this.restore && !this.target && !this.atBottom()) this.page(Infinity, cx);
+        this.logView();
       });
       // Claude gone for a second after being there: the pane is a terminal again.
       // Never seen here, as after a reboot, it gets three seconds: it may be starting.
@@ -816,6 +827,43 @@ export default class Chat extends View {
       const now = await sessionOf(mine.terminal).catch(() => null);
       if (now && now.path !== mine.path && this.session === mine) this.attach(mine.terminal, cx);
     });
+  }
+
+  // Every move of the view and what came before it goes to disk as it happens, for tales/moves.py to find those nobody
+  // asked for: were it judged here, one misjudged would be lost.
+  log(what, arg) {
+    const now = Date.now(), last = this.moves?.at(-1);
+    if (what === "wheel" && last?.[1] === what && now - last[3] < 150) { last[2] += arg; last[3] = now; }
+    else {
+      if (!(this.moves?.length < 500)) {
+        this.saveLog();
+        const { terminal, path } = this.session ?? {};
+        this.moves = [[now, "chat", { terminal, path }]];
+        this.movesFile = `${MOVES}/${now}-${(terminal ?? "").replaceAll("/", "-")}-${Math.random().toString(36).slice(2, 6)}.jsonl`;
+      }
+      this.moves.push(what === "wheel" ? [now, what, arg, now] : [now, what, arg]);
+    }
+    this.unsaved = true;
+  }
+
+  logView() {
+    const s = this.scroll, path = this.session?.path;
+    if (!path) return;
+    if (path !== this.logged?.path) { this.logged = { path }; this.log("chat", { terminal: this.session.terminal, path }); }
+    const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = panesNow().find((p) => p.pane === props()?.pane);
+    const view = { y, h, c, w, rows, first: this.first, until: this.until, pinned: this.pinned, minH: this.minH, stick: this.stick, cap: this.cap, mine: this.mine, unseen: this.unseen,
+      shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: settings().zoom, moving: Boolean(this.restore || this.target || this.lift || !this.settled()) };
+    const key = JSON.stringify(view);
+    if (key === this.logged.key) return;
+    this.logged.key = key;
+    const [row, share] = this.scroll.place?.()?.[1] ?? [], i = this.drawn()[row], sums = this.heights();
+    this.log("view", { ...view, row: i, share, at: sums[i] + share * (sums[i + 1] - sums[i]), own: this.rows.findLastIndex((r) => r.kind === "user") });
+  }
+
+  saveLog() {
+    if (!this.unsaved) return;
+    this.unsaved = false;
+    writeFile(this.movesFile, this.moves.map((m) => JSON.stringify(m) + "\n").join("")).catch(() => {});
   }
 
   // Asked for a place, the scroll area tells it at once, and its pixels only once laid out: at the very top no row but
@@ -2039,7 +2087,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) this.heads(e.delta.y > 0, cx); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) this.heads(e.delta.y > 0, cx); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows

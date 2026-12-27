@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import moves
+
 HERDR = Path(os.environ.get("TALES_HERDR", "~/projects/herdr-app")).expanduser()
 MOD = Path(os.environ.get("TALES_MOD", Path(__file__).parent.parent / "mods/chat")).resolve()
 VIEWER = Path(os.environ.get("TALES_VIEWER", Path(__file__).parent.parent / "mods/chat-image")).resolve()
@@ -136,6 +138,8 @@ def chat(harness, tmp_path, request):
         return c
     yield make
     for c in made: c.close()
+    # Whatever a tale is about, the view never moves by itself.
+    for c in made: assert [(u[1], u[2]["row"], u[3]["row"]) for _, list in moves.events(c.home / "cache/chat/moves") for u in moves.unasked(list)] == []
     # Shots stay for a failed tale, to look at.
     if not getattr(request.node, "failed", False): shutil.rmtree(tmp_path, ignore_errors=True)
 
