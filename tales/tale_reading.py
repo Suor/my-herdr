@@ -327,3 +327,23 @@ def test_a_mod_about_to_be_replaced_says_so_and_moves_nothing(chat):
         p = c.probe()
         seen.append((p["updating"], p["scroll"]))
     assert seen == [(True, seen[0][1]), (False, seen[0][1])]
+
+
+@pytest.mark.parametrize("up", [40, 900])
+def test_what_comes_after_a_restart_never_pushes_what_is_read(chat, up):
+    c = chat(of_long_answers(40), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, up)
+    c.wait(500)
+    c.restart()
+    c.wait(1000)
+    seen = [read(c)]
+    c.type("hello")
+    c.step("keys", "enter")
+    for came in ([], user("hello"), think("on it " * 40), say("an answer " * 60) + done()):
+        c.append(came)
+        c.wait(500)
+        seen.append(read(c))
+    assert seen == seen[:1] * 5

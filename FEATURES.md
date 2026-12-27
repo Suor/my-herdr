@@ -99,6 +99,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 33. A chat never jumps or reflows visibly and keeps its place: switching to the terminal and back, to another tab
     or workspace and back, closing the image viewer, a mod reload, new rows, paging. Showing it again is as
     instant as the terminal. **[t]** for switches.
+    Only the reader moves it, or a message of one's own sent at the end, followed to the top (30), also after a restart. **[t]**
     Claude stopping and going on moves nothing either: "Working…" has its room at the end always. **[t]**
     About to be replaced by a newer mod, it says "Updating…" over the input. **[t]**
 34. Zooming the window or narrowing the pane reflows without lag; in the same frame a chat at the end stays at the

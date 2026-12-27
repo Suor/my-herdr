@@ -905,6 +905,7 @@ export default class Chat extends View {
     } catch {}
     if (back.length) this.giveBack(back, cx);
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
+    if (before) this.letGo(cx);
     if (before && this.follows() && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
@@ -1058,13 +1059,16 @@ export default class Chat extends View {
     const settling = this.reflow && Date.now() - this.reflow.at < 1000 && this.reflow.rows === this.rows.length;
     if (!was || (was.w === w && !(settling && was.c !== c))) return;
     for (const k of ["cap", "mine"]) if (this[k] != null) this[k] = c - (was.c - this[k]) * c / was.c;
-    // The height remembered from the old width would leave a void over the rows.
-    if (this.minH && !this.restore && this.scroll.go_to_place) {
-      const place = this.scroll.place();
-      this.minH = null;
-      if (place && !this.stick) this.scroll.go_to_place(place);
-      cx.notify();
-    }
+    this.letGo(cx);
+  }
+
+  // The remembered height would leave a void over the rows at another width, and push them up by what comes below.
+  letGo(cx) {
+    if (!this.minH || this.restore || !this.scroll.go_to_place) return;
+    const place = this.scroll.place();
+    this.minH = null;
+    if (place && !this.stick) this.scroll.go_to_place(place);
+    cx.notify();
   }
 
   // Where the view is in the whole session, in pixels: as laid out for the rows drawn, about so for the others.
@@ -1383,6 +1387,7 @@ export default class Chat extends View {
     this.input.set_value("");
     this.attached = [];
     // Shown until Claude writes it to the transcript, which can wait for its turn.
+    this.letGo(cx);
     this.pending.push(text);
     if (this.follows()) { this.mine = this.cap = this.scroll.content_size().height; this.stick = true; }
     else { this.unseen = true; this.readAt = Date.now(); }
