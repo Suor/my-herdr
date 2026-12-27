@@ -3,3 +3,4 @@ test-home/
 test-env/
 node_modules/
 local.sh
+__pycache__/
