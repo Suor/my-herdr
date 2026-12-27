@@ -977,6 +977,8 @@ export default class Chat extends View {
           this.watch = mine.machine ? remoteWatch(mine) : watchFolder(dir);
           await this.read(mine, cx);
           const changed = await this.watch;
+          // Told of no file, the watch failed, as with too many of them on that machine: at once again it would spin.
+          if (mine.machine && !changed[0]) await cx.sleep(1000);
           // /clear starts a new jsonl in the same folder: look the session up again
           if (live() && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
             const again = await sessionOf(terminal).catch(() => null);
