@@ -722,7 +722,8 @@ export default class Chat extends View {
         if (!this.dirty) this.redraw.clear();
       }
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
-      if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
+      // Not before it is drawn, however long a frame takes: with nothing to scroll to, the view goes to the top.
+      if (this.target && this.frames > this.target.frame && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
       if (!this.restore && this.rows.length && this.shown() && this.settled()) {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
@@ -748,10 +749,7 @@ export default class Chat extends View {
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
       if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
-      // One's own message is known by its pixels: it goes up by as much as the rows gone above took.
-      const lift = this.lift, laid = lift && this.scroll.place?.()?.[1]?.[0] === lift.k;
-      if (laid) for (const m of ["cap", "mine"]) if (this[m] != null) this[m] -= lift.y - o;
-      if (laid || lift && Date.now() - lift.at > 300) this.lift = null;
+      this.lifted();
       if (this.stick && !this.restore && !this.lift && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
       const p = panesNow().find((p) => p.pane === pane), status = p?.status;
@@ -768,7 +766,8 @@ export default class Chat extends View {
       else this.follower ??= cx.timer.every(16, (cx) => {
         this.reflowed(cx);
         this.moveBar(cx);
-        if (this.stick && this.onScreen && !this.restore && !this.target && !this.atBottom()) this.page(Infinity, cx);
+        this.lifted();
+        if (this.stick && this.onScreen && !this.restore && !this.lift && !this.target && !this.atBottom()) this.page(Infinity, cx);
         this.logView();
       });
       // Claude gone for a second after being there: the pane is a terminal again.
@@ -864,6 +863,16 @@ export default class Chat extends View {
     if (!this.unsaved) return;
     this.unsaved = false;
     writeFile(this.movesFile, this.moves.map((m) => JSON.stringify(m) + "\n").join("")).catch(() => {});
+  }
+
+  // One's own message is known by its pixels: it goes up by as much as the rows gone above took, once they are.
+  lifted() {
+    const lift = this.lift;
+    // The place asked for is told at once, laid out or not.
+    if (!lift || !(this.frames > lift.frame)) return;
+    const laid = this.scroll.place?.()?.[1]?.[0] === lift.k;
+    if (laid) for (const m of ["cap", "mine"]) if (this[m] != null) this[m] -= lift.y - this.scroll.offset().y;
+    if (laid || Date.now() - lift.at > 300) this.lift = null;
   }
 
   // Asked for a place, the scroll area tells it at once, and its pixels only once laid out: at the very top no row but
@@ -1018,7 +1027,7 @@ export default class Chat extends View {
     this.first = this.firstDrawn();
     const k = this.drawn().indexOf(read);
     if (k >= 0 && moved && !this.restore) {
-      this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now() };
+      this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now(), frame: this.frames };
       this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
     }
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
@@ -1126,7 +1135,7 @@ export default class Chat extends View {
     if (this.cap != null && dir === Infinity && y > this.cap) { y = this.cap; this.cap = null; this.unseen = true; }
     if (dir !== Infinity) this.cap = null;
     if (y >= c - v - 1 && this.until == null) this.atEnd(y); else this.stick = false;
-    this.target = { y, h: v, at: Date.now() };
+    this.target = { y, h: v, at: Date.now(), frame: this.frames };
     this.scroll.scroll_to_item(1);
     cx.notify();
   }

@@ -1,4 +1,6 @@
 """Scrolling and showing again: ../FEATURES.md 30, 32–35."""
+import time
+
 import pytest
 from PIL import Image
 
@@ -316,6 +318,47 @@ def test_a_taller_pane_scrolled_up_still_shows_the_chat(chat):
     c.wait(500)
     c.resize(700, 1400)
     assert len(ink(c.shot(), (0, 0, 700, 1280))) > 10
+
+
+@pytest.mark.parametrize("anew", [[], [1]], ids=["", "anew"])
+@pytest.mark.parametrize("frames", [None, 0, 1, 2, 4, 8])
+def test_a_long_message_of_ones_own_stops_at_the_top_when_the_window_draws_nothing_for_a_while(chat, frames, anew):
+    c = chat(session(*[say(f"answer {i} " * 60) for i in range(500)], done()), pane="p1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(800)
+    if frames is not None: c.step("hide")
+    c.append(user("my long question\n" * 60))
+    for _ in range(200):
+        if c.probe()["rows"] == 501: break
+    if frames:
+        c.step("show")
+        for _ in range(frames - 1): c.wait(16)
+        c.step("hide")
+    # With nothing to draw the harness runs ahead of the clock the mod reads.
+    shown = time.time() + 0.8
+    while time.time() < shown: c.wait(16)
+    c.step("show", *anew)
+    c.wait(1000)
+    p = c.probe()
+    assert (p["first"] + p["place"][1][0], round(p["place"][1][1], 1)) == (500, 0)
+
+
+@pytest.mark.parametrize("key, way", [("pageup", -1), ("pagedown", 1)])
+def test_a_page_is_turned_when_the_window_draws_nothing_for_a_while(chat, key, way):
+    c = chat(session(*[say(f"answer {i} " * 60) for i in range(500)], done()), pane="p1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 5000)
+    c.wait(500)
+    was = c.probe()["scroll"]
+    c.step("keys", key, "hide")
+    shown = time.time() + 0.8
+    while time.time() < shown: c.wait(16)
+    c.step("show")
+    c.wait(800)
+    assert abs(c.probe()["scroll"]["y"] - was["y"] - way * was["h"] * 0.9) < 1
 
 
 @pytest.mark.parametrize("by", ["chat", "terminal"])
