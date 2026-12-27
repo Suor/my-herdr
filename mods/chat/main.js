@@ -635,7 +635,7 @@ export default class Chat extends View {
   set stick(on) {
     // The end is the last row's again, not that of an old place looked at.
     if (on && this.until != null) { this.until = null; this.remake = true; }
-    this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null);
+    this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null && this.toOwn == null);
   }
 
   init(_props, cx) {
@@ -805,7 +805,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -851,7 +851,7 @@ export default class Chat extends View {
     if (path !== this.logged?.path) { this.logged = { path }; this.log("chat", { terminal: this.session.terminal, path }); }
     const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = panesNow().find((p) => p.pane === props()?.pane);
     const view = { y, h, c, w, rows, first: this.first, until: this.until, pinned: this.pinned, minH: this.minH, stick: this.stick, cap: this.cap, mine: this.mine, unseen: this.unseen,
-      shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: settings().zoom, moving: Boolean(this.restore || this.target || this.lift || !this.settled()) };
+      shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: settings().zoom, moving: Boolean(this.restore || this.toOwn != null && this.frames === this.brought?.frame || this.target || this.lift || !this.settled()) };
     const key = JSON.stringify(view);
     if (key === this.logged.key) return;
     this.logged.key = key;
@@ -1004,7 +1004,10 @@ export default class Chat extends View {
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
     const own = this.rows.slice(before).some((r) => r.kind === "user");
-    if (before && this.follows() && own) { this.cap ??= this.ownAt(cx); this.mine = this.cap; this.stick = true; }
+    const asked = before && !own && this.rows.length > before && this.cap == null && this.mine == null && this.follows() ? this.unanswered() : null;
+    this.toOwn = asked != null && this.topAt() != null && this.topAt() <= asked + 0.01 ? asked : null;
+    if (this.toOwn != null) this.stick = true;
+    else if (before && this.follows() && own) { this.cap ??= this.ownAt(cx); this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { if (own && !this.pending.length) this.mine = this.until == null ? this.ownAt(cx) : null; if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
     let named = false;
@@ -1131,6 +1134,7 @@ export default class Chat extends View {
   // (revealing the last row would show the top of a row taller than the view).
   page(dir, cx) {
     if (dir !== Infinity && this.scroll.glide) return this.glide(dir, cx);
+    if (this.stick && this.toOwn != null && this.scroll.go_to_place) return this.pageToOwn(cx);
     this.heads(dir < 0, cx);
     if (dir === Infinity && this.until != null) { this.cap = null; this.unseen = false; this.stick = true; this.syncViews(cx); return cx.notify(); }
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
@@ -1146,6 +1150,24 @@ export default class Chat extends View {
 
   next(cx) {
     this.page(1, cx);
+  }
+
+  // A message there before the chat was opened has no known height to stop at: it is brought to the top by its row,
+  // and that stops at the end while the answer is short.
+  pageToOwn(cx) {
+    const k = this.drawn().indexOf(this.toOwn), c = this.scroll.content_size().height, asked = this.brought;
+    if (this.frames === asked?.frame) return;
+    // Drawn since at the same height, and short of the end: the message is at the top. The row told is only the one asked for.
+    if (k < 0) { this.toOwn = null; this.stick = true; }
+    else if (asked?.row === this.toOwn && asked.c === c) { this.mine = this.scroll.offset().y; this.toOwn = null; this.stick = false; this.unseen = true; }
+    else { this.brought = { row: this.toOwn, c, frame: this.frames }; this.scroll.go_to_place([[0, 0], [k, 0]]); }
+    cx.notify();
+  }
+
+  // One's last message, with no final answer to it yet.
+  unanswered() {
+    const i = this.rows.findLastIndex((r) => r.kind === "user");
+    return i < 0 || this.rows.slice(i).some((r) => r.final) ? null : i;
   }
 
   glide(dir, cx) {
@@ -1458,6 +1480,7 @@ export default class Chat extends View {
 
   // Back at the end, the answer to one's own message is followed again while the message is still on screen.
   atEnd(y) {
+    this.toOwn = null;
     this.unseen = false; this.fresh = null;
     this.cap = this.mine != null && this.mine >= y - 1 ? this.mine : null;
     this.stick = true;

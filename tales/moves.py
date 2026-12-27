@@ -36,8 +36,8 @@ def unasked(events):
         # Kept at the end the chat pages there itself, else it is a key.
         if what in BY_HAND or what == "page" and not (arg == "Infinity" and was and was.get("stick")): acts.append((t, what, arg))
         if what != "view" or not arg["shown"] or arg["moving"] or arg.get("share") is None or arg.get("at") is None: continue
-        # A message there from the start may have been answered long ago.
-        if old is None: old = arg["own"]
+        # A message there from the start may have been answered long ago, unless Claude is at it.
+        if old is None: old = arg["own"] - (arg.get("status") == "working")
         now, before = arg, was
         # What the reader did may take a while to be laid out.
         acts = [a for a in acts if t - a[0] < 1500 or a[0] >= was_t]
@@ -45,13 +45,18 @@ def unasked(events):
         if not before: continue
         left, left_before = (v["c"] - v["y"] - v["h"] for v in (now, before))
         same = (now["w"], now.get("zoom")) == (before["w"], before.get("zoom"))
+        # Followed to one's own message, a view short of it tells that row: its pixels tell it hasn't gone back.
+        if before.get("stick") and now.get("stick") and now["first"] == before["first"] and now["y"] >= before["y"] and now["row"] <= before["row"]: continue
         # The rows above may have got other heights: the row read is the place.
         kept = now["row"] == before["row"] and abs(now["share"] - before["share"]) < 0.005
         far = 0 if kept else abs(now["at"] - before["at"]) if same else abs(now["row"] + now["share"] - before["row"] - before["share"]) * 100
         wheel = sum(abs(a[2]) for a in acts if a[1] == "wheel")
         if now["rows"] < before["rows"]: continue
+        # An answer is followed only with the message it is to in view, one just sent or come with it too.
+        seen = before["own"] >= before["row"] or now["own"] > before["own"] or before.get("pending") or before["y"] <= (before.get("mine") or -1) <= before["y"] + before["h"]
+        if far > 10 and not acts and now["at"] > before["at"] and now["rows"] > before["rows"] and not seen: yield t, "followed with no message of one's own in view", before, now, trail
         # Less than half a line is a row laid out anew.
-        if far > 10 and not acts:
+        elif far > 10 and not acts:
             # At the end, it stays there, whatever comes or goes, and a taller or wider view over it shows more above.
             if not (left < 2 and (left_before < 2 or now["h"] > before["h"]) or left_before < 2 and left < now["h"] and not same or before.get("stick") and now["at"] >= before["at"]): yield t, "moved by itself", before, now, trail
         elif acts and {a[1] for a in acts} == {"wheel"} and far > 3 * wheel + 1500: yield t, "moved farther than scrolled", before, now, trail

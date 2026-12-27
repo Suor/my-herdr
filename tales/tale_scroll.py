@@ -147,6 +147,52 @@ def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is
     assert (p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (mine, True, True)
 
 
+@pytest.mark.parametrize("how", ["sent", "opened", "landed"])
+def test_an_answer_isnt_followed_with_the_message_it_is_to_out_of_view(chat, how):
+    start = [r for i in range(30) for r in say(f"text {i} " * 60)]
+    c = chat(session(start, done(), user("go") + say("on it " * 900) if how == "opened" else []), pane="p1", terminal="t1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    if how == "sent":
+        c.type("go")
+        c.keys("enter")
+        c.wait(200)
+    if how != "opened": c.append(user("go") + say("on it " * 900))
+    c.wait(600)
+    seen = []
+    # Out above, from the very end and a little over it, then out below.
+    for dy in (-9000, 30, 5000):
+        c.wheel(300, 300, dy)
+        c.wait(500)
+        was = c.probe()["scroll"]["y"]
+        for i in range(3):
+            c.append(tools("Bash") + say(f"a step {i} " * 60))
+            c.wait(300)
+        seen.append(round(c.probe()["scroll"]["y"] - was))
+    assert seen == [0, 0, 0]
+
+
+@pytest.mark.parametrize("before", [0, 60])
+def test_a_message_there_as_the_chat_opens_is_followed_to_the_top_too(chat, before):
+    # Claude started with a task: the chat opens on it.
+    old = [r for i in range(before) for r in say(f"text {i} " * 60)] + (done() if before else [])
+    c = chat(session(old, user("claude"), say("What to do?"), done(), user("my task")), pane="p1", terminal="t1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    mine = c.probe()["rows"] - 1
+    seen = []
+    for i in range(24):
+        c.append(tools("Bash") + say(f"a step {i}"))
+        c.wait(200)
+        p = c.probe()
+        seen.append((at_end(p), p["first"] + p["place"][1][0]))
+    # At the end until the message is at the top, and there it stays.
+    ends = [end for end, _row in seen]
+    assert (ends, ends[0], p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (sorted(ends, reverse=True), True, mine, True, True)
+
+
 @pytest.mark.parametrize("scale", [1, 1.2])
 def test_the_message_stops_at_the_top_in_a_long_session_too(chat, scale):
     # Each new row takes one off the top of those drawn.
