@@ -167,6 +167,7 @@ const KINDS = [["edit", "Claude's edits"], ["write", "New files"], ["shell", "By
 const ASKED = 31;
 const LOOKS = [["diff", "Diff"], ["head", "Header"], ["hide", "Hide"]];
 const SETTINGS = [["Images in the chat", [["read", "Read, not mentioned"]], [["diff", "Show"], ["hide", "Hide"]]], ["Diffs in the chat", KINDS, LOOKS]];
+let showsSet = 0; // how many times it was changed here
 const diffsShown = () => ({ ...SHOW, ...herdr.shared(DIFFS) });
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
 const withLines = (row, full) => Object.assign(row, { full, lines: editLines(row, full) });
@@ -651,6 +652,7 @@ export default class Chat extends View {
     this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
     this.sent = new Map(); // a pending message → its images, { file, name }
     this.rows = [];
+    this.idle = 0; // ticks passed over while hidden
     this.pending = [];
     this.queued = new Set(); // the pending messages Claude has in its queue
     this.drafts = new Map(); // a pending message → its input content, for one with tokens
@@ -715,6 +717,10 @@ export default class Chat extends View {
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
+      // Behind another tab nothing moves: a look a second does, till it shows or has something to draw.
+      if (this.tab && focused()?.tab !== this.tab && !this.dirty && !this.remake && this.showsSeen === showsSet && this.idle < 6) { this.idle++; return; }
+      const ticks = this.idle + 1;
+      this.idle = 0; this.showsSeen = showsSet;
       this.logView();
       this.logTerminal();
       const { start, end } = this.input.selected_range();
@@ -762,6 +768,7 @@ export default class Chat extends View {
       const { pane, terminal } = props() ?? {};
       const p = panesNow().find((p) => p.pane === pane), status = p?.status;
       // Herdr keeps this copy while the pane shows its terminal: shown again, it takes the draft back.
+      this.tab = p?.tab;
       const viewed = p?.view === "chat";
       if (viewed && this.viewed === false) this.takeDraft(terminal, cx);
       if (terminal) this.saveDraft(terminal);
@@ -783,7 +790,7 @@ export default class Chat extends View {
       // Never seen here, as after a reboot, it gets three seconds: it may be starting.
       // The program, not the app: Herdr keeps the app it last heard of after Claude quits.
       if (claudeIn(p)) this.away = 0;
-      else if (viewed && (this.away ??= p.program?.key ? -13 : null) != null && ++this.away === 7 && this.session) run("pane.view", { pane, mod: "chat" });
+      else if (viewed && (this.away ??= p.program?.key ? -13 : null) != null && (this.away += ticks) >= 7 && this.away - ticks < 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
       // A command may start no turn.
       if (this.starting && (status === "working" || Date.now() - this.starting > 3000)) { this.starting = null; cx.notify(); }
@@ -2083,7 +2090,7 @@ export default class Chat extends View {
 
   drawn() { return [...this.views.keys()].filter((i) => i >= this.first && i < this.end()).sort((a, b) => a - b); }
 
-  setShow(kind, look, cx) { this.refocus(); herdr.setShared(DIFFS, { ...diffsShown(), [kind]: look }); this.applyShows(cx); cx.notify(); }
+  setShow(kind, look, cx) { showsSet++; this.refocus(); herdr.setShared(DIFFS, { ...diffsShown(), [kind]: look }); this.applyShows(cx); cx.notify(); }
 
   // Set here or in another chat: the row being read stays at the top, or the next one shown if it is now hidden.
   applyShows(cx) {
