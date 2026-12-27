@@ -59,6 +59,29 @@ def test_a_message_sent_scrolled_up_moves_nothing(chat):
     assert round(c.probe()["scroll"]["y"]) == y
 
 
+def test_going_up_the_message_answered_shows_at_the_top_in_one_line(chat):
+    c = chat(session(long(2), user("a long question\nof several lines " + "and words " * 60), say("\n\n".join(f"part {i}" for i in range(80))), done()))
+    c.wait(500)
+    assert c.probe()["asked"] is None
+    for up, down in ((lambda: c.wheel(300, 300, 100), lambda: c.wheel(300, 300, -50)), (lambda: c.keys("pageup"), lambda: c.keys("pagedown"))):
+        up()
+        c.wait(300)
+        assert c.probe()["asked"][:15] == "a long question"
+        down()
+        c.wait(300)
+        assert c.probe()["asked"] is None
+    c.wheel(300, 300, 100)
+    c.wait(300)
+    # Of one line over the rows, which stay where they are.
+    top = ink(c.shot(), (0, 0, 680, 30))
+    assert len(top) == 1
+    c.click(300, 12)
+    c.wait(500)
+    p = c.probe()
+    # Read from its start the message is on screen itself.
+    assert (p["asked"], p["first"] + p["place"][1][0]) == (None, 4)
+
+
 def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is_at_the_top(chat):
     c = chat(session(long(), done()))
     c.wait(500)
@@ -235,7 +258,8 @@ def reading_at_pink(chat, tmp_path, size, edits=False):
     code = lambda i: edit("/home/someone/proj/a.py", [f"+    line {k} " + "wraps at one width and not at another " * 3 for k in range(8)]) if edits else []
     f = tmp_path / "pink.png"
     Image.new("RGB", (400, 100), PINK).save(f)
-    talk = [user(f"question {i} " * 12) + say(f"text {i} " * 150 + (f"\n\n![]({f})\n\n" + "after " * 200 if i == 20 else "")) + code(i) for i in range(40)]
+    # No message of one's own above, which would lie over the image.
+    talk = [say(f"question {i} " * 12) + say(f"text {i} " * 150 + (f"\n\n![]({f})\n\n" + "after " * 200 if i == 20 else "")) + code(i) for i in range(40)]
     c = chat(session(*talk, done()), size=size)
     c.wait(1000)
     for _ in range(200):

@@ -91,6 +91,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     over the input says they came, and a click on it goes a page down.
     After a message of one's own sent at the end its answer is followed until the message reaches the top, and again
     whenever the reader comes back to the end with it on screen. Scrolled up, sending a message moves nothing. **[t]**
+    Scrolling up, one's own message above what is read shows at the top in one line, as in Claude, and goes once
+    one moves down; a click goes to it. **[t]**
 31. Touchpad scrolling has momentum that a tap stops, as in a browser.
 32. PgUp, PgDn and Ctrl-End (as in Claude) page and go to the end.
 33. A chat never jumps or reflows visibly and keeps its place: switching to the terminal and back, to another tab

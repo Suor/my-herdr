@@ -610,6 +610,12 @@ class Bar extends View {
   render() { return this.chat.drawBar(); }
 }
 
+// The message what is read answers, once it has gone out above.
+class Asked extends View {
+  init(props) { this.chat = props.chat; }
+  render() { return this.chat.drawAsked(); }
+}
+
 export default class Chat extends View {
   // Following the bottom is the scroll area's own job: it lands there in the frame the rows grow or reflow.
   get stick() { return this._stick; }
@@ -633,6 +639,7 @@ export default class Chat extends View {
     this.scroll = ScrollHandle.new();
     this.scroll.keep_place?.(true);
     this.bar = cx.new(Bar, { chat: this });
+    this.over = cx.new(Asked, { chat: this });
     this.askFocus = cx.focus_handle();
     this.input = TextareaState.new({ placeholder: "Message Claude…" });
     this.input.set_auto_grow(1, 8);
@@ -1011,6 +1018,7 @@ export default class Chat extends View {
   // A page is a viewport-sized placeholder at the new position, revealed like a restored view
   // (revealing the last row would show the top of a row taller than the view).
   page(dir, cx) {
+    this.heads(dir < 0, cx);
     if (dir === Infinity && this.until != null) { this.cap = null; this.unseen = false; this.stick = true; this.syncViews(cx); return cx.notify(); }
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     let y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
@@ -1075,7 +1083,7 @@ export default class Chat extends View {
     const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
     const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); }
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if (this.asked() !== this.askedAt) cx.notify(this.over); }
   }
 
   grip() {
@@ -1088,7 +1096,7 @@ export default class Chat extends View {
   drawBar() {
     const at = this.grip(), t = theme();
     if (!at) return div();
-    const pull = (y, cx) => { this.drag.at = Date.now(); this.drag.share = this.goal = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); cx.notify(this.bar); };
+    const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share, cx); this.drag.at = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
     // The mouse is in the window's pixels, the bar in zoomed ones.
     const down = (e) => e.local_position.y * at.h / e.bounds.height;
     return div().id("bar").absolute().top(0).right(0).w(14).h(at.h).cursor_default()
@@ -1104,6 +1112,35 @@ export default class Chat extends View {
       })
       .on_mouse_up("left", (_e, cx) => { this.drag = null; cx.notify(this.bar); })
       .child(div().absolute().top(at.top).right(3).w(8).h(at.size).rounded(4).bg(t.dim).opacity(this.drag ? 0.8 : 0.45));
+  }
+
+  // The message answered is looked for going up, and only in the way going down.
+  heads(up, cx) { if (this.up !== up) { this.up = up; cx.notify(this.over); } }
+
+  asked() {
+    if (!this.up) return null;
+    const top = this.drawn()[this.scroll.place?.()?.[1]?.[0]];
+    if (top == null || this.rows[top].kind === "user") return null;
+    const i = this.rows.slice(0, top).findLastIndex((r) => r.kind === "user");
+    return i < 0 ? null : i;
+  }
+
+  drawAsked() {
+    const i = this.askedAt = this.asked(), t = theme();
+    if (i == null) return div();
+    // Over the rows: they stay where they are.
+    return div().absolute().top(0).left(0).right(0).flex().justify_center().bg(t.background)
+      .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().px(12).py(5).rounded_b(10).bg(t.accent + "1f").text_size(13).truncate().cursor_pointer()
+        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx))));
+  }
+
+  goToRow(i, cx) {
+    this.stick = false; this.cap = this.minH = this.target = null;
+    if (i < this.first || i >= this.end()) { this.drawPast(i, DRAWN * 2 / 3); this.pinned = this.rowAbove(i, DRAWN / 3); }
+    this.syncViews(cx);
+    this.first = this.firstDrawn();
+    this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(i), 0]]);
+    cx.notify();
   }
 
   // The rows at this share of the session, drawn if they aren't.
@@ -1579,7 +1616,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), cap: this.cap ?? null, mine: this.mine ?? null,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
@@ -1891,7 +1928,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e) => { this.wheeled = true; if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.wheeled = true; if (e.delta.y) this.heads(e.delta.y > 0, cx); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
@@ -1903,6 +1940,7 @@ export default class Chat extends View {
               .child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900)).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))
+      .child(this.over)
       .child(this.bar)
       .when(Boolean(this.find), (el) => el.child(this.findBar(t)))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
