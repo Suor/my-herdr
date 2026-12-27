@@ -1740,14 +1740,15 @@ export default class Chat extends View {
       .child(view));
   }
 
-  // An edit's lines go to a read-only editor: selectable and colored by the file's language.
+  // An edit's lines go to a read-only editor: selectable and colored by the file's language. Its cursor's line is
+  // clear, as it is painted over the line's red or green.
   // Made outside render, where retained state may be; a copy that takes over makes its own.
   editorOf(row) {
     const shown = row.lines.filter((l) => !l.more), text = shown.map((l) => l.text).join("\n");
     if (row.ed) row.ed.set_value(text);
     else row.ed = EditorState.new({ language: fileLang(row.file), value: text, readonly: true, soft_wrap: true, fit_content: true,
       folding: false, indent_guides: false, font_family: settings().font_family ?? "JetBrains Mono", font_size: 13, syntax: herdr.codeColors(),
-      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, selection: CODE.selection, active_line: CODE.bg } });
+      colors: { foreground: CODE.fg, background: CODE.bg, gutter: CODE.bg, muted: CODE.dim, selection: CODE.selection, active_line: "#00000000" } });
     row.ed.set_selection_focus?.(this.focus);
     const fills = [];
     let at = 0;

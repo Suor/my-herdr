@@ -23,6 +23,15 @@ def test_bands_words_and_wraps(chat):
     assert round(rows) > 5
 
 
+def test_every_added_line_is_green_the_first_too(chat):
+    c = chat(session(edit(F, [f"+line {i}" for i in range(4)]), done()), size=(600, 700))
+    img, [box] = code_boxes(c)
+    px = img.load()
+    green = [y for y in range(box[1] * 2, box[3] * 2) if px[box[2] * 2 - 40, y] == (2, 40, 0)]
+    # Six pixels of the block's own padding above and below.
+    assert (green[0] - box[1] * 2, box[3] * 2 - green[-1] - 1) == (12, 12)
+
+
 def test_header(chat):
     c = chat(session(edit(F, [" a", "-b", "+c", "+d"]), write("/home/someone/proj/new.txt", "x\ny"), done()))
     img, [e, w] = code_boxes(c)
