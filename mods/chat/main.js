@@ -1042,7 +1042,7 @@ export default class Chat extends View {
 
   // Seen going by, unlike a page by key: the eye follows the text down.
   next(cx) {
-    if (this.until != null || !this.scroll.glide) return this.page(this.until != null ? Infinity : 1, cx);
+    if (!this.scroll.glide) return this.page(1, cx);
     this.heads(false, cx);
     this.stick = false; this.cap = null;
     this.glideAt = Date.now();
@@ -1105,7 +1105,7 @@ export default class Chat extends View {
     const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
     const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if (this.asked() !== this.askedAt) cx.notify(this.over); if (this.unseen && this.below() !== this.nexts) cx.notify(); }
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if (this.asked() !== this.askedAt) cx.notify(this.over); if ((this.unseen || this.until != null) && this.below() !== this.nexts) cx.notify(); }
   }
 
   grip() {
@@ -1994,7 +1994,7 @@ export default class Chat extends View {
           .when(Boolean(this.updating), (el) => el.child(div().absolute().left(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.raised).border_1().border_color(t.input).text_color(t.dim).text_size(13).child("Updating…")))
           .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
-            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child(this.until != null ? "↓ Latest" : (this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
+            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child((this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.

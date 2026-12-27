@@ -79,6 +79,33 @@ def test_the_badge_counts_messages_and_final_answers_below(chat):
     assert c.probe()["nexts"] == "1 reply"
 
 
+def test_far_from_the_end_next_counts_and_scrolls_a_page_too(chat):
+    # So far up that the last rows aren't drawn.
+    c = chat(session(*[user(f"ask {i}") + say(f"answer {i} " * 60) + done() for i in range(400)]), pane="p1", terminal="t1")
+    c.wait(500)
+    c.drag((693, 800), (693, 300))
+    c.wait(800)
+    p = c.probe()
+    assert (p["until"] is None, p["unseen"]) == (False, False)
+    mine, replies = [int(n.split()[0]) for n in p["nexts"].split(" · ")]
+    assert (mine > 100, abs(mine - replies) <= 1) == (True, True)
+    c.type("one more")
+    c.keys("enter")
+    c.wait(500)
+    assert c.probe()["nexts"].split(" · ")[0] == f"{mine + 1} mine"
+    b = new_badge(c)
+    # All the turns are of one height: the place in them tells how far it went.
+    at = lambda p: (p["first"] + p["place"][1][0] + p["place"][1][1])
+    ys, before = [], c.probe()
+    c.step("click", (b[0] + b[2]) // 2, (b[1] + b[3]) // 2, 1)
+    for _ in range(12): ys.append(at(c.probe()))
+    c.wait(500)
+    after = c.probe()
+    assert (ys == sorted(ys), len(set(ys)) > 3) == (True, True)
+    turn = after["scroll"]["c"] / ((after["until"] or after["rows"]) - after["first"]) * 2
+    assert abs((at(after) - at(before)) / 2 * turn - before["scroll"]["h"] * 0.9) < turn / 2
+
+
 def test_going_up_the_message_answered_shows_at_the_top_in_one_line(chat):
     c = chat(session(long(2), user("a long question\nof several lines " + "and words " * 60), say("\n\n".join(f"part {i}" for i in range(80))), done()))
     c.wait(500)
