@@ -121,7 +121,7 @@ def test_what_is_read_stays_in_place(chat, size):
     c.wait(400)
     # An answer's text at the top, not an edit.
     for _ in range(40):
-        if len(ink(c.shot(), (0, 0, 450, 60))) == 3 and count(c.shot(), "#022800", (0, 0, 450, 80)) == 0: break
+        if len(ink(c.shot(), (0, 0, 450, round(60 * c.zoom)))) == 3 and count(c.shot(), "#022800", (0, 0, 450, round(80 * c.zoom))) == 0: break
         c.wheel(300, 300, 23)
         c.wait(100)
     img, seen = c.shot().crop((0, 0, 900, 120)).tobytes(), []

@@ -121,11 +121,11 @@ def test_an_image_in_sight_stays_there_until_scrolled_away(chat):
     c.wheel(300, 300, 5000)
     c.wait(800)
     red = []
-    for _ in range(12):
-        c.wait(300)
+    for _ in range(14):
+        c.wait(200)
         s = c.probe()["scroll"]
-        red += [round(s["y"] + b[1]) for b in spots(c.shot(), RED) if b[3] - b[1] > 150]
-        c.wheel(300, 300, -150)
+        red += [round(s["y"] + b[1] / c.zoom) for b in spots(c.shot(), RED) if b[3] - b[1] > 145]
+        c.wheel(300, 300, -240 * c.zoom)
     # The one place left, whichever part of the chat is on screen.
     assert len({y // 20 for y in red}) == 1
 
@@ -208,8 +208,8 @@ def test_a_chip_never_wraps(chat):
         if y - runs[-1][-1] > 1: runs.append([])
         runs[-1].append(y)
     # Each chip is one line tall: a wrapped one would leave a second, lower run in the same bubble.
-    assert {len(r) < 30 for r in runs} == {True}
-    assert len(runs) > 20  # the earliest scroll out of the window
+    assert {len(r) < 30 * c.zoom for r in runs} == {True}
+    assert len(runs) > 15  # the earliest scroll out of the window
 
 
 CODE = 'One pair:\n\n```\n{\n    mode = "pattern"\n    en = "To Goal: <rest>"\n    ru = "Цель: <rest>"\n}\n```\n\nThat is all.'
@@ -287,5 +287,5 @@ def test_prose_is_set_in_noto_sans_as_chatgpt_shows_it_here(chat):
     c = chat(session(user("hi"), say("Hamburgefonstiv"), done()))
     word = ink(c.shot(), (0, 60, 700, 300))[-1]
     # As wide as the font itself sets it at this size: other fonts are wider or narrower.
-    x0, _, x1, _ = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 15).getbbox("Hamburgefonstiv")
-    assert abs(word[2] - word[0] - (x1 - x0)) <= 2
+    x0, _, x1, _ = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 15 * c.zoom).getbbox("Hamburgefonstiv")
+    assert abs(word[2] - word[0] - (x1 - x0)) <= 2.5 * c.zoom

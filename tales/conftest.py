@@ -17,6 +17,8 @@ VIEWER = Path(os.environ.get("TALES_VIEWER", Path(__file__).parent.parent / "mod
 # The person's settings and themes, so it draws as their window does.
 LOOK = Path(os.environ.get("TALES_LOOK", "~/.config/herdr-app")).expanduser()
 CWD = "/home/someone/proj"
+# Where a place is kept to the pixel, a scale other than 1 rounds them otherwise.
+SCALED = {"tale_scroll", "tale_reading", "tale_bar", "tale_find", "tale_edits", "tale_rows", "tale_settings", "tale_log"}
 
 
 @pytest.fixture(scope="session")
@@ -30,7 +32,8 @@ def harness():
 class Chat:
     """One chat showing a transcript the tale writes. Coordinates are window pixels; shots are twice that."""
 
-    def __init__(self, harness, dir, records, size, props, mod=MOD, images={}):
+    def __init__(self, harness, dir, records, size, props, mod=MOD, images={}, zoom=1):
+        self.zoom = zoom
         self.ran = []  # [command, args] the mod ran, in order
         self.dir, self.n = dir, 0
         self.home = dir / "home"
@@ -40,9 +43,9 @@ class Chat:
             src = LOOK / f
             if src.is_dir(): shutil.copytree(src, self.home / f)
             elif src.exists(): shutil.copy(src, self.home / f)
-        # Sizes here are at the scale of 1, whatever the person has zoomed to.
+        # The scale is the tale's, whatever the person has zoomed to.
         look = self.home / "settings.json"
-        look.write_text(json.dumps({**(json.loads(look.read_text()) if look.exists() else {}), "zoom": 1}))
+        look.write_text(json.dumps({**(json.loads(look.read_text()) if look.exists() else {}), "zoom": zoom}))
         # The mod finds its own files (mermaid.mjs) and Herdr's icons under the app's mods.
         (self.home / "mods").mkdir()
         (self.home / "mods/chat").symlink_to(MOD)
@@ -128,12 +131,16 @@ class Chat:
         raise TimeoutError("the mod gave no probe")
 
 
+def pytest_generate_tests(metafunc):
+    if "drawn_at" in metafunc.fixturenames: metafunc.parametrize("drawn_at", [1, 1.2] if metafunc.module.__name__ in SCALED else [1], ids=lambda z: f"x{z}")
+
+
 @pytest.fixture
-def chat(harness, tmp_path, request):
+def chat(harness, tmp_path, request, drawn_at):
     made = []
 
     def make(records, size=(700, 900), **props):
-        c = Chat(harness, tmp_path / f"c{len(made)}", records, size, props)
+        c = Chat(harness, tmp_path / f"c{len(made)}", records, size, props, zoom=drawn_at)
         made.append(c)
         return c
     yield make

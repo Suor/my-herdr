@@ -29,7 +29,7 @@ def test_every_added_line_is_green_the_first_too(chat):
     px = img.load()
     green = [y for y in range(box[1] * 2, box[3] * 2) if px[box[2] * 2 - 40, y] == (2, 40, 0)]
     # Six pixels of the block's own padding above and below.
-    assert (green[0] - box[1] * 2, box[3] * 2 - green[-1] - 1) == (12, 12)
+    assert (green[0] - box[1] * 2, box[3] * 2 - green[-1] - 1) == (round(12 * c.zoom),) * 2
 
 
 def test_header(chat):
@@ -67,7 +67,7 @@ def test_fold_opens_and_closes_in_place(chat):
     img, [opened] = code_boxes(c)
     assert opened[1] == box[1]
     # Five more lines; "… fewer lines" takes the place of "… +5 lines".
-    assert round((opened[3] - opened[1] - (box[3] - box[1])) / 19.5) == 5
+    assert round((opened[3] - opened[1] - (box[3] - box[1])) / 19.5 / c.zoom) == 5
     fewer = ink(img, (opened[0], opened[3] - 26, opened[2], opened[3]))[-1]
     c.click(fewer[0] + 5, (fewer[1] + fewer[3]) // 2)
     img, [closed] = code_boxes(c)

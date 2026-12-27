@@ -350,7 +350,7 @@ def test_pages_turned_one_after_another_far_up_a_long_chat_add_up(chat):
     c = chat(session(*[user(f"ask {i}") + say(f"answer {i} " * 60) + done() for i in range(400)]))
     c.wait(500)
     # Close to where the rows drawn begin.
-    c.wheel(300, 300, 36000)
+    while c.probe()["scroll"]["y"] > 9000: c.wheel(300, 300, 3000)
     c.wait(800)
     before = c.probe()
     for _ in range(24):

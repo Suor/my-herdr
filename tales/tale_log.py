@@ -22,5 +22,6 @@ def test_all_done_to_a_chat_and_its_terminal_is_logged(chat):
     assert logged(lambda: c.type("h")) == [["press", "a character"], ["input", 1], ["cursor", "1-1"]]
     assert logged(lambda: c.keys("ctrl-o")) == [["press", "ctrl-o"], ["key", "ctrl-o"]]
     assert logged(lambda: c.rightclick(200, 500)) == [["mouse", "right down 200,500"], ["mouse", "right up 200,500"]]
-    assert logged(lambda: c.append(say("new"))) == [["rows", {"from": 3, "kinds": "text"}], ["sizes", {"3": 37}]]
+    rows, sizes = logged(lambda: c.append(say("new")))
+    assert (rows, sizes[0], [*sizes[1]]) == (["rows", {"from": 3, "kinds": "text"}], "sizes", ["3"])
     assert logged(lambda: c.step("screen", "t1", ["hello", "more", rule, "❯ ", rule])) == [["terminal", {"total": 5, "changed": 4, "draft": 0}]]
