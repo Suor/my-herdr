@@ -1,4 +1,5 @@
 """Taking queued messages back: ../FEATURES.md 51."""
+import pytest
 from PIL import Image
 from records import *
 from tale_input import PANE
@@ -240,3 +241,16 @@ def test_a_message_sent_at_the_end_never_shakes_the_chat(chat):
     c.step("state", "panes", [{**PANE, "status": "working"}])
     watch(10)
     assert ys == sorted(ys)
+
+
+@pytest.mark.parametrize("prompt, pressed", [("", 1), ("a draft", 0)])
+def test_a_message_isnt_held_for_a_draft_taken_from_claudes_prompt(chat, prompt, pressed):
+    c = working(chat)
+    rule = "─" * 60
+    c.step("screen", "t1", [rule, f"❯ {prompt}", rule])
+    c.type("hi")
+    c.ran.clear()
+    c.keys("enter")
+    c.wait(200)
+    # Keys emptied the prompt, but hc may still count a draft there; a real one is left alone.
+    assert (keys(c).count("ctrl-u"), c.probe()["pending"]) == (pressed, ["hi"])

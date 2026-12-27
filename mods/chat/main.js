@@ -1506,6 +1506,8 @@ export default class Chat extends View {
     // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
     if (images.length) this.sent.set(text, images.filter(({ a }) => a.n).map(({ a: { file, name } }) => ({ file, name })));
     cx.notify();
+    // hc holds a message while it counts a draft, and a draft taken from the prompt it still counts: Ctrl-U ends that.
+    if (promptBox(t)?.draft === "") this.key("ctrl-u");
     cx.spawn(async (cx) => {
       const r = images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
         : await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]).catch((e) => ({ code: 1, stderr: String(e) }));
