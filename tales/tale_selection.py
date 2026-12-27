@@ -1,4 +1,6 @@
 """Selection and keyboard: ../FEATURES.md 21–23."""
+from PIL import Image
+
 from conftest import CODE_BOXES, boxes, count, ink
 from records import *
 
@@ -72,3 +74,21 @@ def test_a_click_gives_the_keyboard_to_the_input(chat):
     assert c.probe()["inputFocused"] is True
     c.type("ok")
     assert c.probe()["input"] == "ok"
+
+
+def test_a_selection_stays_on_its_text_in_every_frame_of_a_scroll(chat):
+    c = chat(session(user("go"), say("\n\n".join(f"part {i} " + "of the text " * 30 for i in range(30))), done()))
+    c.wait(500)
+    c.drag((60, 300), (200, 300))
+    c.wait(500)
+
+    def selected(img):
+        rows = [y for y in range(img.height) if any(p[2] - p[0] > 30 for p in (img.getpixel((x, y)) for x in range(60, 900, 20)))]
+        return min(rows), max(rows)
+
+    first, settled = [], []
+    for dy in [18] * 3 + [-18] * 3:
+        c.step("wheel", 300, 300, dy, str(c.dir / "frame.png"))
+        first.append(selected(Image.open(c.dir / "frame.png").convert("RGB")))
+        settled.append(selected(c.shot()))
+    assert first == settled
