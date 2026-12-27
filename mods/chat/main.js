@@ -805,7 +805,7 @@ export default class Chat extends View {
     if (typed.text) this.input.set_value(typed);
     // The old scroll area went with its copy: scrolling to a placeholder spanning the old view puts it back.
     // One not shown yet was still to go to its place.
-    const view = this.view ?? old.restore;
+    const view = old.restore ? old.going : this.view ?? old.going;
     if (view?.y > 0 && view.h > 0) this.hold(view, cx);
     old.session = null; old.stick = false;
     LAST.set(this.session.terminal, this);
@@ -829,7 +829,7 @@ export default class Chat extends View {
   // content from being cut shorter than it, and the chat stays transparent until the content is back.
   // At another width, with rows gone above or more come below, those pixels are elsewhere: the place itself is returned to, until the height settles.
   hold(view, cx) {
-    this.restore = view;
+    this.restore = this.going = view;
     this.scroll.scroll_to_item(1);
     let until = null, was = null, still = 0, byRow = view.more, frame = null, laid = 0;
     const known = view.place?.[1] && this.scroll.go_to_place;

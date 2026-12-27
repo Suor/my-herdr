@@ -249,6 +249,24 @@ def test_a_chat_not_seen_since_a_restart_keeps_its_place_through_a_mod_reload(ch
     assert read(c) == before
 
 
+@pytest.mark.parametrize("soon", [0, 20, 60, 120])
+def test_a_mod_reload_while_a_chat_still_returns_to_its_place_keeps_it(chat, soon):
+    c = chat(of_long_answers(), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 9000)
+    c.wait(800)
+    before = read(c)
+    c.append(say("one more") + done())
+    c.step("restart")
+    for _ in range(3):
+        if soon: c.wait(soon)
+        c.step("copy")
+    c.wait(1500)
+    assert read(c) == before
+
+
 @pytest.mark.parametrize("key, way", [("pagedown", 1), ("pageup", -1)])
 def test_a_page_right_after_coming_back_or_new_rows_stays(chat, key, way):
     c = chat(of_long_answers(), pane="p1")
