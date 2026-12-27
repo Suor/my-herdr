@@ -824,14 +824,14 @@ export default class Chat extends View {
   hold(view, cx) {
     this.restore = view;
     this.scroll.scroll_to_item(1);
-    let until = null, was = null, still = 0;
+    let until = null, was = null, still = 0, byRow = view.more;
     const task = cx.timer.every(16, (cx) => {
       if (!this.shown()) return;
       until ??= Date.now() + 1000;
       const w = this.scroll.viewport_size().width, c = this.scroll.content_size().height;
       const k = this.drawn().indexOf(view.row), moved = k >= 0 && view.place?.[1] && view.place[1][0] !== k;
       const place = moved ? [[0, 0], [k, view.place[1][1]], ...view.place.slice(2)] : view.place;
-      if (w && (w !== view.w || moved || view.more)) {
+      if (w && (w !== view.w || moved || byRow)) {
         this.minH = null; this.restore = { y: 0, h: 0, row: view.row };
         if (!place || !this.scroll.go_to_place) this.stick = true;
         else if (!this.stick) this.scroll.go_to_place(place);
@@ -840,6 +840,9 @@ export default class Chat extends View {
         return cx.notify();
       }
       const back = Math.abs(this.scroll.offset().y - view.y) < 1 && this.scroll.content_size().height >= view.c - 1;
+      // The rows may take another height than when it was saved: those pixels can show another row.
+      const at = this.scroll.place?.()?.[1];
+      if (back && place?.[1] && at && (at[0] !== place[1][0] || Math.abs(at[1] - place[1][1]) > 0.01)) { byRow = true; until = Date.now() + 1000; return; }
       if (back || Date.now() > until) { this.restore = null; task.cancel(); cx.notify(); }
     });
   }

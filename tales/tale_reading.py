@@ -65,6 +65,25 @@ def test_a_long_session_restarted_in_a_hidden_tab_opens_where_it_was_read(chat, 
     assert read(c) == before
 
 
+def test_a_place_among_rows_of_other_heights_is_returned_to_by_its_row(chat):
+    of = lambda long: session(*[tools("Bash") + say(f"answer {i} " + "word " * (long if i < 30 else 60)) for i in range(80)], done())
+    c = chat(of(60), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 1500)
+    c.wait(800)
+    before = read(c)
+    # Hidden, the chat no longer saves its place.
+    away(c)
+    c.transcript.write_text("")
+    c.append(of(300))
+    c.restart()
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(1500)
+    assert (before[0] > 60, read(c)) == (True, before)
+
+
 def of_long_answers(n=400):
     return session([r for i in range(n) for r in tools("Bash") + say("\n\n".join(f"part {i} {k} " + "word " * 50 for k in range(20)) if i % 4 == 0 else f"answer {i}")], done())
 
