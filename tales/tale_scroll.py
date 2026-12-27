@@ -59,6 +59,26 @@ def test_a_message_sent_scrolled_up_moves_nothing(chat):
     assert round(c.probe()["scroll"]["y"]) == y
 
 
+def test_the_badge_counts_messages_and_final_answers_below(chat):
+    turn = lambda k: user(f"ask {k}") + think("on it " * 40) + say("in the middle " * 100) + tools("Bash") + say(f"final {k} " * 200) + done()
+    c = chat(session(long(), done()))
+    c.wheel(300, 300, 600)
+    c.wait(500)
+    c.append(turn(1) + turn(2) + user("ask 3") + say("not final yet " * 100))
+    c.wait(1000)
+    # With what was already below: two questions and the last answer.
+    assert c.probe()["nexts"] == "5 mine · 3 replies"
+    c.append(done())
+    c.wait(1000)
+    assert c.probe()["nexts"] == "5 mine · 4 replies"
+    c.keys("ctrl-end")
+    c.wait(500)
+    c.wheel(300, 300, 100)
+    c.append(say("more " * 300) + done())
+    c.wait(1000)
+    assert c.probe()["nexts"] == "1 reply"
+
+
 def test_going_up_the_message_answered_shows_at_the_top_in_one_line(chat):
     c = chat(session(long(2), user("a long question\nof several lines " + "and words " * 60), say("\n\n".join(f"part {i}" for i in range(80))), done()))
     c.wait(500)
@@ -112,6 +132,39 @@ def test_back_at_the_end_the_answer_is_followed_again_until_the_message_is_at_th
     c.wait(1000)
     y = c.probe()["scroll"]["y"]
     assert (0 <= y - top <= 12, new_badge(c) is not None) == (True, True)
+
+
+@pytest.mark.parametrize("last", ["| a | b |\n|---|---|\n" + "| x | y |\n" * 40, "```\n" + "code line\n" * 50 + "```"])
+def test_an_answer_right_under_the_view_counts(chat, last):
+    c = chat(session(long(), user("q"), say(last), done()))
+    c.wait(800)
+    c.append(say("a new answer " * 300) + done())
+    c.wait(500)
+    assert c.probe()["nexts"] == "1 reply"
+
+
+def test_next_scrolls_through_a_page_and_follows_from_the_end(chat):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    at = c.probe()["scroll"]
+    c.append(say("a new answer " * 600))
+    c.wait(1000)
+    b = new_badge(c)
+    c.step("click", (b[0] + b[2]) // 2, (b[1] + b[3]) // 2, 1)
+    ys = [c.probe()["scroll"]["y"] for _ in range(8)]
+    c.wait(500)
+    end = c.probe()["scroll"]["y"]
+    assert (round(end - at["y"]), ys, len({y for y in ys if at["y"] < y < end}) > 2) == (round(at["h"] * 0.9), sorted(ys), True)
+    # The wheel takes over.
+    c.step("click", (b[0] + b[2]) // 2, (b[1] + b[3]) // 2, 1)
+    c.wheel(300, 300, 50)
+    y = c.probe()["scroll"]["y"]
+    c.wait(500)
+    assert c.probe()["scroll"]["y"] == y
+    for _ in range(4):
+        c.click((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+    c.wait(700)
+    assert (at_end(c.probe()), c.probe()["stick"], new_badge(c)) == (True, True, None)
 
 
 def test_no_badge_when_what_came_fits_at_the_end(chat):

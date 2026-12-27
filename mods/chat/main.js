@@ -242,7 +242,10 @@ const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.source?.re
 // One record → rows appended to `rows`: {kind: user|text|thinking|tools|image, ...}.
 function addRecord(rows, o) {
   // Claude's turn is over: background shells keep its status "working", but nothing more is coming.
-  if (o.type === "system") { if (o.subtype === "turn_duration") rows.idle = true; return; }
+  if (o.type === "system") {
+    if (o.subtype === "turn_duration") { rows.idle = true; const last = rows.findLast((r) => r.kind === "text" || r.kind === "user"); if (last?.kind === "text") last.final = true; }
+    return;
+  }
   if (o.isSidechain || o.isMeta || o.isCompactSummary) return;
   // A message sent while Claude works is recorded where it took it in, as an attachment.
   const a = o.attachment;
@@ -509,11 +512,11 @@ function askBox(terminal) {
 // Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
 const POS = "positions", KEEP = 50;
 function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
-function savePos(path, { y, h, c, w, place, row, first, until, unseen, n }) {
+function savePos(path, { y, h, c, w, place, row, first, until, unseen, n, fresh }) {
   let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
   const was = all[path];
   if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until && was.unseen === unseen && was.n === n) return;
-  all[path] = { y, h, c, w, place, row, first, until, unseen, n, at: Date.now() };
+  all[path] = { y, h, c, w, place, row, first, until, unseen, n, fresh, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
   localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
 }
@@ -704,7 +707,7 @@ export default class Chat extends View {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
-        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length });
+        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length, fresh: this.fresh });
       }
       // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
       const s = this.session;
@@ -721,10 +724,10 @@ export default class Chat extends View {
         if (this.first > 0 && o < v) { this.slide(cx, true); cx.notify(); }
         else if (this.until != null && o + 2 * v > c) { this.slide(cx); cx.notify(); }
       }
-      if (this.wheeled && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
+      if ((this.wheeled || Date.now() - this.glideAt < 700) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
-      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; cx.notify(); }
+      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
       if (this.stick && !this.restore && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
       const p = panesNow().find((p) => p.pane === pane), status = p?.status;
@@ -775,7 +778,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "pinned", "until", "fresh"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -900,7 +903,7 @@ export default class Chat extends View {
     if (back.length) this.giveBack(back, cx);
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before && this.follows() && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
-    else if (before && this.rows.length > before && this.cap == null) { this.stick = false; this.unseen = true; this.readAt = Date.now(); }
+    else if (before && this.rows.length > before && this.cap == null) { if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
     let named = false;
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
@@ -924,7 +927,7 @@ export default class Chat extends View {
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
-    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold({ ...pos, more }, cx); }
+    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold({ ...pos, more }, cx); }
     cx.notify();
     if (s.size < total) return this.read(s, cx);
   }
@@ -1031,6 +1034,16 @@ export default class Chat extends View {
     cx.notify();
   }
 
+  // Seen going by, unlike a page by key: the eye follows the text down.
+  next(cx) {
+    if (this.until != null || !this.scroll.glide) return this.page(this.until != null ? Infinity : 1, cx);
+    this.heads(false, cx);
+    this.stick = false; this.cap = null;
+    this.glideAt = Date.now();
+    this.scroll.glide(this.scroll.viewport_size().height * 0.9);
+    cx.notify();
+  }
+
   // A zoom or a new width moves one's own message: it is found again from the end, which it is close to.
   reflowed(cx) {
     const w = this.scroll.viewport_size().width, c = this.scroll.content_size().height, was = this.laid;
@@ -1083,7 +1096,7 @@ export default class Chat extends View {
     const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
     const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if (this.asked() !== this.askedAt) cx.notify(this.over); }
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if (this.asked() !== this.askedAt) cx.notify(this.over); if (this.unseen && this.below() !== this.nexts) cx.notify(); }
   }
 
   grip() {
@@ -1318,13 +1331,28 @@ export default class Chat extends View {
 
   // Back at the end, the answer to one's own message is followed again while the message is still on screen.
   atEnd(y) {
-    this.unseen = false;
+    this.unseen = false; this.fresh = null;
     this.cap = this.mine != null && this.mine >= y - 1 ? this.mine : null;
     this.stick = true;
   }
 
   // Scrolled up, the reader stays there, whoever writes.
   follows() { return this.stick || (this.until == null && this.atBottom()); }
+
+  topAt() { const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]]; return top == null ? null : top + place[1][1]; }
+
+  // One's own messages, those still queued too, and the answers that ended Claude's turns, of those that begin below the view.
+  below() {
+    const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]];
+    if (top == null) return "";
+    const { h, k } = this.whereabouts(), sums = this.heights(), end = sums[top] + (sums[top + 1] - sums[top]) * place[1][1] + h / k;
+    // Heights are a guess: what came while the end was on screen is below for certain, until the reader moves on.
+    const f = this.fresh, at = this.topAt();
+    if (f && !this.restore) f.at ??= at;
+    const from = f && at <= (f.at ?? at) + 0.01 ? f.from : Infinity;
+    const rows = this.rows.filter((_r, i) => i >= from || sums[i] >= end), mine = rows.filter((r) => r.kind === "user").length + (sums.at(-1) >= end ? this.pending.length : 0), replies = rows.filter((r) => r.final).length;
+    return [mine && `${mine} mine`, replies && `${replies} ${replies > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ");
+  }
 
   atBottom() {
     const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
@@ -1616,7 +1644,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
@@ -1928,7 +1956,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.wheeled = true; if (e.delta.y) this.heads(e.delta.y > 0, cx); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) this.heads(e.delta.y > 0, cx); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
@@ -1949,8 +1977,8 @@ export default class Chat extends View {
         .child(v_flex().relative().w_full().max_w(900).gap(8).px(12).py(10).rounded(12).border_1().border_color(t.input).bg(t.raised)
           // Only images still in the text: an empty row would still take the gap above the text.
           .when(this.inText().length > 0, (el) => el.child(this.thumbs(t)))
-          .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(6).px(10).py(4).rounded(8)
-            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child(this.until != null ? "↓ Latest" : "↓ Next").on_click((_e, cx) => this.page(this.until != null ? Infinity : 1, cx))))
+          .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(12).bottom("100%").mb(12).px(10).py(4).rounded(8)
+            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child(this.until != null ? "↓ Latest" : (this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.

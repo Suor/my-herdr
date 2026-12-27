@@ -84,6 +84,28 @@ def test_another_tab_and_back_with_texts_forgotten_keeps_the_place(chat, up, new
     assert c.shot().crop((0, 0, 1300, 1000)).tobytes() == img.crop((0, 0, 1300, 1000)).tobytes()
 
 
+@pytest.mark.parametrize("up", [0, 3000])
+@pytest.mark.parametrize("late", [False, True])
+def test_what_is_still_to_be_read_is_told_after_a_restart(chat, up, late):
+    c = chat(of_long_answers(40), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    if up: c.wheel(300, 300, up)
+    c.wait(500)
+    before = read(c)
+    # Late, it comes where nobody looks: the chat is in another tab.
+    if late: c.step("state", "focused", {"pane": "p9", "tab": "b"})
+    c.append(say("a new answer " * 300) + done())
+    c.wait(1000)
+    c.step("restart")
+    c.wait(500)
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(2000)
+    p = c.probe()
+    assert (read(c), p["unseen"], p["nexts"]) == (before, True, "2 replies" if up else "1 reply")
+
+
 @pytest.mark.parametrize("new", [0, 40])
 def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
     c = chat(of_long_answers(), pane="p1")

@@ -21420,6 +21420,8 @@ declare module "gpui-base" {
     place(): [number, number][] | null;
     /** Brings a `place()` back to the top in the next layout. */
     go_to_place(place: [number, number][]): void;
+    /** Scrolls down by this many pixels over a few frames, starting with the next one; by 0, stops. */
+    glide(by: number): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }

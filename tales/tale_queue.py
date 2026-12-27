@@ -199,3 +199,22 @@ def test_the_messages_are_not_given_back_twice(chat):
     c.wait(300)
     c.restart()
     assert c.probe()["input"] == ""
+
+
+def test_a_message_sent_scrolled_up_counts_at_once(chat):
+    c = working(chat)
+    c.append([r for i in range(20) for r in say(f"text {i} " * 60)])
+    c.wait(500)
+    c.wheel(300, 300, 1000)
+    c.wait(300)
+    seen = [c.probe()["nexts"]]
+    c.type("one")
+    c.step("keys", "enter")
+    seen.append(c.probe()["nexts"])
+    c.append(queue("enqueue", "one"))
+    c.wait(500)
+    seen.append(c.probe()["nexts"])
+    c.append(user("one"))
+    c.wait(500)
+    seen.append(c.probe()["nexts"])
+    assert seen == ["", "1 mine", "1 mine", "1 mine"]
