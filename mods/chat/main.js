@@ -1023,7 +1023,7 @@ export default class Chat extends View {
     // New rows push old ones out above: what is read stays by its row, not by its pixels.
     // Until rows changed before are laid out, the place told is among the old ones.
     const place = this.lift?.place ?? this.scroll.place?.(), read = this.lift?.row ?? (this.restore ? this.restore.row : this.drawn()[place?.[1]?.[0]]);
-    if (!this.stick && read != null && read < this.firstDrawn()) { this.drawPast(read, DRAWN * 2 / 3); this.pinned = this.rowAbove(read, DRAWN / 3); }
+    if (!this.stick && read != null && (read < this.firstDrawn() || this.crowded())) this.drawAround(read);
     const moved = this.first !== this.firstDrawn();
     this.syncViews(cx, before - 1);
     this.first = this.firstDrawn();
@@ -1035,7 +1035,7 @@ export default class Chat extends View {
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
-    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; this.syncViews(cx); this.hold({ ...pos, more }, cx); }
+    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; if (pos.row != null && this.crowded()) this.drawAround(pos.row); this.syncViews(cx); this.hold({ ...pos, more }, cx); }
     cx.notify();
   }
 
@@ -1263,7 +1263,7 @@ export default class Chat extends View {
 
   goToRow(i, cx) {
     this.stick = false; this.cap = this.minH = this.target = null;
-    if (i < this.first || i >= this.end()) { this.drawPast(i, DRAWN * 2 / 3); this.pinned = this.rowAbove(i, DRAWN / 3); }
+    if (i < this.first || i >= this.end()) this.drawAround(i);
     this.syncViews(cx);
     this.first = this.firstDrawn();
     this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(i), 0]]);
@@ -1313,6 +1313,11 @@ export default class Chat extends View {
     // Pixels remembered among the other rows.
     this.pinned = this.minH = this.mine = this.cap = null;
   }
+
+  drawAround(i) { this.drawPast(i, DRAWN * 2 / 3); this.pinned = this.rowAbove(i, DRAWN / 3); }
+
+  // More rows are kept drawn than a script has time for: cut short, it would leave the chat at its top.
+  crowded() { return this.firstDrawn() < this.rowAbove(this.end(), DRAWN * 1.25); }
 
   // Read near an end of the rows drawn, more of them come there and go at the other end: what is read stays put.
   slide(cx, up) {

@@ -249,6 +249,30 @@ def test_a_chat_not_seen_since_a_restart_keeps_its_place_through_a_mod_reload(ch
     assert read(c) == before
 
 
+@pytest.mark.parametrize("edits", [100, 400])
+def test_a_chat_opened_at_its_start_and_grown_long_since_keeps_its_place_through_a_restart(chat, edits):
+    turn = lambda i: say(f"answer {i} " * 40) + edit("/home/someone/proj/a.py", [f"+line {i} {k}" for k in range(15)])
+    c = chat(session(*[turn(i) for i in range(5)], done()), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, 300)
+    c.wait(500)
+    c.restart()
+    for at in range(5, edits, 20):
+        c.append([r for i in range(at, at + 20) for r in turn(i)])
+        c.wait(200)
+    c.wait(500)
+    for _ in range(6): c.wheel(300, 300, -1500)
+    c.wait(800)
+    before, p = read(c), c.probe()
+    # Only so many are drawn as a script has time for, or it is cut short halfway.
+    assert (p["until"] or p["rows"]) - p["first"] < 80
+    c.step("restart")
+    c.wait(3000)
+    assert (before[0] > 10, read(c)) == (True, before)
+
+
 @pytest.mark.parametrize("soon", [0, 20, 60, 120])
 def test_a_mod_reload_while_a_chat_still_returns_to_its_place_keeps_it(chat, soon):
     c = chat(of_long_answers(), pane="p1")
