@@ -389,3 +389,14 @@ def test_zooming_still_shows_the_chat(chat, scale, up):
     c.wait(500)
     rows = [b for b in ink(c.shot(), (0, 0, 700, 780))]
     assert len(rows) > 5
+
+
+def test_a_swipe_sideways_leaves_the_chat_where_it_is(chat):
+    c = chat(session(long(), done()))
+    c.wheel(300, 300, 600)
+    c.wait(500)
+    y = c.probe()["scroll"]["y"]
+    for dx in (80, -80):
+        c.step("swipe", 300, 300, dx)
+        c.wait(300)
+        assert c.probe()["scroll"]["y"] == y
