@@ -85,6 +85,33 @@ def test_a_place_among_rows_of_other_heights_is_returned_to_by_its_row(chat):
     assert (before[0] > 60, read(c)) == (True, before)
 
 
+@pytest.mark.parametrize("up", [3000, 30000])
+@pytest.mark.parametrize("frame", [0, 17])
+def test_a_tab_opened_but_not_drawn_yet_keeps_the_place(chat, up, frame):
+    c = chat(of_long_answers(600), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    c.wheel(300, 300, up)
+    c.wait(800)
+    before = read(c)
+    # Reloaded in a tab behind, with more to read since.
+    c.step("state", "focused", {"pane": "p9", "tab": "b"})
+    c.append(say("one more") + done())
+    c.step("restart")
+    c.step("hide")
+    c.wait(1500)
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    # A frame, then a while of none: a long chat takes its time to lay out.
+    c.step("show")
+    if frame: c.wait(frame)
+    c.step("hide")
+    c.wait(1500)
+    c.step("show")
+    c.wait(1500)
+    assert read(c) == before
+
+
 def test_a_place_saved_squeezed_is_returned_to_by_its_row(chat, tmp_path):
     c = chat(of_long_answers(600), pane="p1")
     c.step("state", "panes", [{**PANE, "status": "idle"}])

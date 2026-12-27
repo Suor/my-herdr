@@ -713,7 +713,7 @@ export default class Chat extends View {
       }
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
       if (this.target && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
-      if (!this.restore && this.rows.length && this.shown()) {
+      if (!this.restore && this.rows.length && this.shown() && this.settled()) {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
@@ -730,7 +730,7 @@ export default class Chat extends View {
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
       // Hidden, or not laid out since the last time, it would seem near its end for ever, and draw the whole session.
       if (this.slid && (this.slid.o !== o || this.slid.c !== c)) this.slid = null;
-      if (this.follower && !this.slid && !this.stick && !this.restore && !(this.target && Date.now() - this.target.at < 60) && v > 0 && c > v) {
+      if (this.follower && !this.slid && !this.stick && !this.restore && this.settled() && !(this.target && Date.now() - this.target.at < 60) && v > 0 && c > v) {
         if (this.first > 0 && o < v) { this.slide(cx, true); cx.notify(); }
         else if (this.until != null && o + 2 * v > c) { this.slide(cx); cx.notify(); }
       }
@@ -818,33 +818,46 @@ export default class Chat extends View {
     });
   }
 
+  // Asked for a place, the scroll area tells it at once, and its pixels only once laid out: at the very top no row but
+  // the first can be.
+  settled() {
+    const at = this.scroll.place?.()?.[1];
+    return !at || this.scroll.offset().y >= 1 || (at[0] === 0 && at[1] < 0.05);
+  }
+
   // Keeps the reader's place while the texts are laid out again: a placeholder spanning the view keeps the
   // content from being cut shorter than it, and the chat stays transparent until the content is back.
   // At another width, with rows gone above or more come below, those pixels are elsewhere: the place itself is returned to, until the height settles.
   hold(view, cx) {
     this.restore = view;
     this.scroll.scroll_to_item(1);
-    let until = null, was = null, still = 0, byRow = view.more;
+    let until = null, was = null, still = 0, byRow = view.more, frame = null, laid = 0;
     const known = view.place?.[1] && this.scroll.go_to_place;
     const task = cx.timer.every(16, (cx) => {
       if (!this.shown()) return;
-      until ??= Date.now() + (known ? 200 : 1000);
+      // Told by frames, not by time alone: a long chat takes longer than any wait to lay out, a tab just opened isn't drawn.
+      if (this.frames === frame) return;
+      frame = this.frames;
       const w = this.scroll.viewport_size().width, c = this.scroll.content_size().height;
+      if (!w) return cx.notify();
+      until ??= Date.now() + (known ? 200 : 1000);
+      const late = ++laid > 5 && Date.now() > until;
       const k = this.drawn().indexOf(view.row), moved = k >= 0 && view.place?.[1] && view.place[1][0] !== k;
       const place = moved ? [[0, 0], [k, view.place[1][1]], ...view.place.slice(2)] : view.place;
-      if (w && (w !== view.w || moved || byRow)) {
+      if (w !== view.w || moved || byRow) {
         this.minH = null; this.restore = { y: 0, h: 0, row: view.row };
         if (!place || !this.scroll.go_to_place) this.stick = true;
         else if (!this.stick) this.scroll.go_to_place(place);
-        still = c === was ? still + 1 : 0; was = c;
-        if (this.stick || still > 3 || Date.now() > until) { this.restore = null; task.cancel(); }
+        still = c === was && this.settled() ? still + 1 : 0; was = c;
+        if (this.stick || still > 3 || late) { this.restore = null; task.cancel(); }
         return cx.notify();
       }
       const back = Math.abs(this.scroll.offset().y - view.y) < 1 && this.scroll.content_size().height >= view.c - 1;
       // The rows may take another height than when it was saved: those pixels can show another row, or be nowhere.
       const at = this.scroll.place?.()?.[1];
-      if (known && (back ? at && (at[0] !== place[1][0] || Math.abs(at[1] - place[1][1]) > 0.01) : Date.now() > until)) { byRow = true; until = Date.now() + 1000; return; }
-      if (back || Date.now() > until) { this.restore = null; task.cancel(); cx.notify(); }
+      if (known && (back ? at && (at[0] !== place[1][0] || Math.abs(at[1] - place[1][1]) > 0.01) : late)) { byRow = true; laid = 0; until = Date.now() + 1000; }
+      else if (back || late) { this.restore = null; task.cancel(); }
+      cx.notify();
     });
   }
 
@@ -1991,6 +2004,7 @@ export default class Chat extends View {
 
   render() {
     const t = theme();
+    this.frames = (this.frames ?? 0) + 1;
     this.first = this.firstDrawn();
     const rows = this.rows.slice(this.first);
     const empty = !this.session ? "No terminal here"
