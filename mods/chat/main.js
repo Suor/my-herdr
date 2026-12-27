@@ -772,6 +772,7 @@ export default class Chat extends View {
       // Hidden, it has no layout to follow, and many open chats would keep the app busy.
       if (p && !this.onScreen) { this.follower?.cancel(); this.follower = null; }
       else this.follower ??= cx.timer.every(16, (cx) => {
+        if (this.still()) return;
         this.reflowed(cx);
         this.moveBar(cx);
         this.lifted();
@@ -941,6 +942,14 @@ export default class Chat extends View {
       else if (back || late) { this.restore = null; task.cancel(); }
       cx.notify();
     });
+  }
+
+  // Nothing moved since the last look, nor is about to: this is all a chat being read costs between the ticks above.
+  still() {
+    const s = this.scroll, v = s.viewport_size(), at = `${s.offset().y} ${v.width} ${v.height} ${s.content_size().height} ${this.frames} ${this.rows.length}`;
+    const same = at === this.looked;
+    this.looked = at;
+    return same && this.goal == null && this.toOwn == null && !this.slid && !this.drag && !this.lift && !this.restore && !this.target && !this.sizes && !(Date.now() - this.reflow?.at < 1000);
   }
 
   shown() {
