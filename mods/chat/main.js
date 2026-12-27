@@ -886,8 +886,8 @@ export default class Chat extends View {
       if (o.type === "queue-operation") this.queueChanged(o, back); else addRecord(this.rows, o);
     } catch {}
     if (back.length) this.giveBack(back, cx);
-    // What is read stays put, but a message of one's own is followed by its answer until it reaches the top.
-    if (before && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
+    // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
+    if (before && this.follows() && this.rows.slice(before).some((r) => r.kind === "user")) { this.cap ??= this.scroll.content_size().height; this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
     let named = false;
@@ -1273,6 +1273,9 @@ export default class Chat extends View {
     this.stick = true;
   }
 
+  // Scrolled up, the reader stays there, whoever writes.
+  follows() { return this.stick || (this.until == null && this.atBottom()); }
+
   atBottom() {
     const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
     return !this.rows.length || o.y + v.height >= c.height - 1;
@@ -1299,10 +1302,10 @@ export default class Chat extends View {
     this.attached = [];
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.pending.push(text);
-    this.mine = this.cap = this.scroll.content_size().height;
+    if (this.follows()) { this.mine = this.cap = this.scroll.content_size().height; this.stick = true; }
+    else { this.unseen = true; this.readAt = Date.now(); }
     // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
     if (images.length) this.sent.set(text, images.filter(({ a }) => a.n).map(({ a: { file, name } }) => ({ file, name })));
-    this.stick = true;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))

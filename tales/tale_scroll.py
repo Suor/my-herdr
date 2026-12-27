@@ -46,6 +46,19 @@ def test_a_sent_message_scrolls_to_the_end(chat):
     assert at_end(c.probe())
 
 
+def test_a_message_sent_scrolled_up_moves_nothing(chat):
+    c = chat(session(long(), done()))
+    c.wheel(300, 300, 1500)
+    c.wait(500)
+    y = round(c.probe()["scroll"]["y"])
+    c.append(user("my next question"))
+    c.wait(1000)
+    assert (round(c.probe()["scroll"]["y"]), new_badge(c) is not None) == (y, True)
+    c.append(say("a long answer " * 400) + done())
+    c.wait(1000)
+    assert round(c.probe()["scroll"]["y"]) == y
+
+
 def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is_at_the_top(chat):
     c = chat(session(long(), done()))
     c.wait(500)
