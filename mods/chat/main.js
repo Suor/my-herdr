@@ -1126,9 +1126,11 @@ export default class Chat extends View {
     if (at < text.length) this.input.replace(text.slice(at));
   }
 
-  // A page is a viewport-sized placeholder at the new position, revealed like a restored view
+  // A page by key or by Next is seen going by, for the eye to follow; the way to the end is a leap.
+  // There a page is a viewport-sized placeholder at the new position, revealed like a restored view
   // (revealing the last row would show the top of a row taller than the view).
   page(dir, cx) {
+    if (dir !== Infinity && this.scroll.glide) return this.glide(dir, cx);
     this.heads(dir < 0, cx);
     if (dir === Infinity && this.until != null) { this.cap = null; this.unseen = false; this.stick = true; this.syncViews(cx); return cx.notify(); }
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
@@ -1142,13 +1144,19 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  // Seen going by, unlike a page by key: the eye follows the text down.
   next(cx) {
-    if (!this.scroll.glide) return this.page(1, cx);
-    this.heads(false, cx);
+    this.page(1, cx);
+  }
+
+  glide(dir, cx) {
+    this.heads(dir < 0, cx);
+    const v = this.scroll.viewport_size().height;
+    if (this.stick && (dir > 0 || this.scroll.content_size().height <= v)) return;
     this.stick = false; this.cap = null;
-    this.glideAt = Date.now();
-    this.scroll.glide(this.scroll.viewport_size().height * 0.9);
+    // Reaching the end keeps to it, but only on the way down: a glide up starts there.
+    this.glideAt = dir > 0 ? Date.now() : 0;
+    if (dir < 0) this.wheeled = false;
+    this.scroll.glide(dir * v * 0.9);
     cx.notify();
   }
 

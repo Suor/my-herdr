@@ -264,6 +264,60 @@ def test_paging(chat):
     assert at_end(c.probe())
 
 
+@pytest.mark.parametrize("key, way", [("pageup", -1), ("pagedown", 1)])
+def test_a_page_passes_by_as_it_is_turned(chat, key, way):
+    c = chat(session(long(), done()))
+    c.wheel(300, 300, 3000)
+    c.wait(500)
+    was = c.probe()["scroll"]
+    c.step("keys", key)
+    ys = [c.probe()["scroll"]["y"] for _ in range(8)]
+    c.wait(500)
+    y = c.probe()["scroll"]["y"]
+    between = {at for at in ys if min(was["y"], y) < at < max(was["y"], y)}
+    assert (abs(y - was["y"] - way * was["h"] * 0.9) < 1, ys[::way], len(between) > 2) == (True, sorted(ys), True)
+
+
+def test_a_page_up_from_the_end_is_never_taken_back(chat):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    end = c.probe()["scroll"]
+    # At any moment of the check whether the reader has come to the end.
+    for i in range(6):
+        c.wheel(300, 300, -50)
+        c.wait(25 * i + 1)
+        c.step("keys", "pageup")
+        c.wait(900)
+        up = c.probe()
+        assert (up["stick"], abs(end["y"] - up["scroll"]["y"] - end["h"] * 0.9) < 1) == (False, True)
+        c.step("keys", "pagedown")
+        c.wait(900)
+        assert (c.probe()["stick"], at_end(c.probe())) == (True, True)
+    # There already, it goes on following.
+    c.step("keys", "pagedown")
+    c.append(say("more " * 300))
+    c.wait(800)
+    assert (c.probe()["unseen"], round(c.probe()["scroll"]["y"])) == (True, round(end["y"]))
+
+
+def test_pages_turned_one_after_another_far_up_a_long_chat_add_up(chat):
+    c = chat(session(*[user(f"ask {i}") + say(f"answer {i} " * 60) + done() for i in range(400)]))
+    c.wait(500)
+    # Close to where the rows drawn begin.
+    c.wheel(300, 300, 36000)
+    c.wait(800)
+    before = c.probe()
+    for _ in range(24):
+        c.step("keys", "pageup")
+        c.wait(100)
+    c.wait(900)
+    after = c.probe()
+    # All the turns are of one height.
+    at = lambda p: p["first"] + p["place"][1][0] + p["place"][1][1]
+    turn = after["scroll"]["c"] / ((after["until"] or after["rows"]) - after["first"]) * 2
+    assert (after["first"] < before["first"], abs((at(before) - at(after)) / 2 * turn - 24 * 0.9 * before["scroll"]["h"]) < turn) == (True, True)
+
+
 def test_a_narrower_pane_stays_at_the_end_at_once(chat):
     c = chat(session(long(), done()))
     c.step("resize", 450, 900)  # one frame drawn

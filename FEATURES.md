@@ -96,7 +96,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     Scrolling up, one's own message above what is read shows at the top in one line, as in Claude, and goes once
     one moves down; a click goes to it. **[t]**
 31. Touchpad scrolling has momentum that a tap stops, as in a browser.
-32. PgUp, PgDn and Ctrl-End (as in Claude) page and go to the end.
+32. PgUp, PgDn and Ctrl-End (as in Claude) page and go to the end. A page is seen going by. **[t]**
 33. A chat never jumps or reflows visibly and keeps its place: switching to the terminal and back, to another tab
     or workspace and back, closing the image viewer, a mod reload, new rows, paging. Showing it again is as
     instant as the terminal. **[t]** for switches.
