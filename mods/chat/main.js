@@ -1004,8 +1004,8 @@ export default class Chat extends View {
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
     const own = this.rows.slice(before).some((r) => r.kind === "user");
-    if (before && this.follows() && own) { this.cap ??= this.scroll.content_size().height - FOOT; this.mine = this.cap; this.stick = true; }
-    else if (before && this.rows.length > before && this.cap == null) { if (own && !this.pending.length) this.mine = this.until == null ? this.scroll.content_size().height - FOOT : null; if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
+    if (before && this.follows() && own) { this.cap ??= this.ownAt(cx); this.mine = this.cap; this.stick = true; }
+    else if (before && this.rows.length > before && this.cap == null) { if (own && !this.pending.length) this.mine = this.until == null ? this.ownAt(cx) : null; if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
     let named = false;
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
@@ -1164,6 +1164,9 @@ export default class Chat extends View {
     for (const k of ["cap", "mine"]) if (this[k] != null) this[k] = c - (was.c - this[k]) * c / was.c;
     this.letGo(cx);
   }
+
+  // Where a message of one's own coming now begins. A new width is counted in first, or it would be once more after.
+  ownAt(cx) { this.reflowed(cx); return this.scroll.content_size().height - FOOT; }
 
   // The remembered height would leave a void over the rows at another width, and push them up by what comes below.
   letGo(cx) {
@@ -1492,9 +1495,9 @@ export default class Chat extends View {
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.letGo(cx);
     this.pending.push(text);
-    if (this.follows()) { this.mine = this.cap = this.scroll.content_size().height - FOOT; this.stick = true; }
+    if (this.follows()) { this.mine = this.cap = this.ownAt(cx); this.stick = true; }
     // Followed too, once the reader comes down to it.
-    else { this.mine = this.until == null ? this.scroll.content_size().height - FOOT : null; this.unseen = true; this.readAt = Date.now(); }
+    else { this.mine = this.until == null ? this.ownAt(cx) : null; this.unseen = true; this.readAt = Date.now(); }
     // The pasted files stand in for the images until Claude's copies land, and after: they are the same.
     if (images.length) this.sent.set(text, images.filter(({ a }) => a.n).map(({ a: { file, name } }) => ({ file, name })));
     cx.notify();
