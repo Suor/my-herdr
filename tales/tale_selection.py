@@ -30,7 +30,7 @@ def test_edit_selection_is_copied_and_stays(chat):
     x0, y0, x1, y1 = box
     # From the start of the second line to past the end of the third.
     row = (y1 - y0) / 4
-    c.drag((x0 + 50, y0 + row * 1.5), (x1 - 10, y0 + row * 2.5))
+    c.drag((x0 + 44, y0 + row * 1.5), (x1 - 10, y0 + row * 2.5))
     assert c.clipboard == "    return x\n    return x + 1"
     img, _ = code(c)
     assert count(img, SEL, box) > 500

@@ -174,11 +174,11 @@ def test_ctrl_d_twice_quits_claude_and_shows_the_terminal_at_once(chat):
 
 def test_ctrl_c_twice_quits_claude_and_shows_the_terminal_at_once(chat):
     c = quitting(chat)
-    quiet = len(ink(c.shot(), (0, 0, 700, 820)))
+    quiet = len(ink(c.shot(), (0, 0, 700, 838)))
     h = c.probe()["scroll"]["h"]
     c.keys("ctrl-c")
     # The notice shows over the chat, which keeps its height.
-    assert (c.ran, len(ink(c.shot(), (0, 0, 700, 820))) > quiet, c.probe()["scroll"]["h"]) == ([], True, h)
+    assert (c.ran, len(ink(c.shot(), (0, 0, 700, 838))) > quiet, c.probe()["scroll"]["h"]) == ([], True, h)
     c.keys("ctrl-c")
     assert c.ran == [["terminal.send_key", {"terminal": "t1", "keys": "ctrl-c"}]] * 2 + [["pane.view", {"pane": "p1", "mod": "chat"}]]
 

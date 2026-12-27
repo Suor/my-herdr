@@ -132,7 +132,7 @@ def test_a_name_copied_from_its_chip_is_as_the_file_is_called(chat, log):
     c = live(chat, user(f"{log} fell"))
     c.wait(300)
     x0, y0, x1, y1 = ink(c.shot(), (200, 0, 690, 180))[-1]
-    c.drag((x0 + 1, (y0 + y1) / 2), (x1 + 8, (y0 + y1) / 2))
+    c.drag((x0 - 1, (y0 + y1) / 2), (x1 + 8, (y0 + y1) / 2))
     assert c.clipboard.strip("\u2060\u00a0 ").replace("\u00a0\u2060", "") == "log-combat-crash.html fell"
 
 

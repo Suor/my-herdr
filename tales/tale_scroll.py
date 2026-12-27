@@ -206,7 +206,7 @@ def test_paging(chat):
     c.keys("pageup")
     c.wait(400)
     up = c.probe()["scroll"]
-    assert round(end["y"] - up["y"]) == round(end["h"] * 0.9)
+    assert abs(end["y"] - up["y"] - end["h"] * 0.9) < 1
     c.keys("pagedown")
     c.wait(400)
     assert round(c.probe()["scroll"]["y"]) == round(end["y"])

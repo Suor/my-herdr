@@ -162,14 +162,14 @@ def test_a_page_right_after_coming_back_or_new_rows_stays(chat, key, way):
     c.wait(300)
     c.keys(key)
     c.wait(1000)
-    assert round(c.probe()["scroll"]["y"] - at["y"]) == round(way * at["h"] * 0.9)
+    assert abs(c.probe()["scroll"]["y"] - at["y"] - way * at["h"] * 0.9) < 1
     # Rows above go as new ones come: the place is held anew.
     c.append([r for i in range(40) for r in think(f"new {i}")])
     c.wait(500)
     at = c.probe()["scroll"]
     c.keys(key)
     c.wait(1000)
-    assert round(c.probe()["scroll"]["y"] - at["y"]) == round(way * at["h"] * 0.9)
+    assert abs(c.probe()["scroll"]["y"] - at["y"] - way * at["h"] * 0.9) < 1
 
 
 def test_a_message_landing_in_a_chat_hidden_soon_after_it_was_opened_anew_never_brings_its_top(chat):

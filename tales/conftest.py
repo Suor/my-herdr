@@ -38,6 +38,9 @@ class Chat:
             src = LOOK / f
             if src.is_dir(): shutil.copytree(src, self.home / f)
             elif src.exists(): shutil.copy(src, self.home / f)
+        # Sizes here are at the scale of 1, whatever the person has zoomed to.
+        look = self.home / "settings.json"
+        look.write_text(json.dumps({**(json.loads(look.read_text()) if look.exists() else {}), "zoom": 1}))
         # The mod finds its own files (mermaid.mjs) under the app's mods.
         (self.home / "mods").mkdir()
         (self.home / "mods/chat").symlink_to(MOD)
