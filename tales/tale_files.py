@@ -148,12 +148,13 @@ def test_not_every_slash_is_a_file(chat, text):
     assert height(chat, text) == height(chat, text.replace("/", "|"))
 
 
-def test_a_path_from_a_folder_below_the_chats_opens(chat, tmp_path):
+@pytest.mark.parametrize("name", ["bard/bard/rosetta_ru.nut", "bard/~bard/rosetta_ru.nut", "~bard/rosetta_ru.nut"])
+def test_a_path_from_a_folder_below_the_chats_opens(chat, tmp_path, name):
     # Whatever pane is focused in Herdr, the chat's own folder is searched.
-    far = tmp_path / "proj/mods/bard/bard/rosetta_ru.nut"
+    far = tmp_path / "proj/mods" / name
     far.parent.mkdir(parents=True)
     far.write_text("x <- 1\n")
-    c = chat(session(say("See `bard/bard/rosetta_ru.nut`"), done()), cwd=str(tmp_path / "proj"))
+    c = chat(session(say(f"See `{name}`"), done()), cwd=str(tmp_path / "proj"))
     opened = c.dir / "opened"
     for name in ("subl", "notify-send", "xclip", "xsel", "ssh"):
         (c.dir / "bin" / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {opened}\n')

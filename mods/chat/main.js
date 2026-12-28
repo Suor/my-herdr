@@ -327,7 +327,7 @@ function toolsLine(names) {
 
 // --- markdown helpers -------------------------------------------------------------------
 
-const PATHLIKE = /^(~\/|\/|\.{1,2}\/)?[\w.@-]+(\/[\w.@-]+)*\.\w+(:\d+(:\d+)?)?$|^(~|\/)[\w.@\/-]+$/;
+const PATHLIKE = /^(~\/|\/|\.{1,2}\/)?[\w.@~-]+(\/[\w.@~-]+)*\.[\w~]+(:\d+(:\d+)?)?$|^(~|\/)[\w.@~\/-]+$/;
 
 function absPath(p, cwd) {
   if (p.startsWith("~/")) return home() + p.slice(1);
