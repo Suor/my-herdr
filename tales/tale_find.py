@@ -6,7 +6,7 @@ from records import *
 from tale_input import PANE
 
 HERE = "/home/someone/proj/src/a.py"
-NOW, ALSO = "#ff8c1a", "#ffd54a"
+ALSO = "#ffeaa4"  # As it looks over the white.
 
 
 def orange(c):
@@ -48,6 +48,42 @@ def test_past_the_first_match_it_starts_from_the_end(chat):
         c.keys("enter")
         seen.append(c.probe()["hit"])
     assert seen == [[0, 0], None, [1, 0]]
+
+
+def test_shift_enter_goes_down_also_where_one_has_not_been(chat):
+    c = chat(session(say("needle one"), say("needle two"), say("needle three"), done()))
+    find(c, "needle")
+    seen = []
+    # Up to the first, over it, then down from the start to the last and over it.
+    for key in ["enter"] * 3 + ["shift-enter"] * 5:
+        c.keys(key)
+        seen.append((c.probe()["hit"], c.probe()["none"]))
+    assert seen == [([1, 0], None), ([0, 0], None), (None, "above"), ([0, 0], None), ([1, 0], None), ([2, 0], None), (None, "below"), ([0, 0], None)]
+
+
+def test_opened_again_it_goes_on_with_the_same_words(chat):
+    c = chat(session(say("needle one"), say("needle two"), say("needle three"), done()))
+    find(c, "needle")
+    c.keys("enter")
+    c.keys("escape")
+    c.keys("ctrl-f")
+    c.wait(300)
+    seen = [c.probe()["hit"], count(c.shot(), ALSO, tol=2) > 100]
+    # Other words begin anew.
+    c.type("one")
+    c.wait(300)
+    assert (seen, c.probe()["hit"]) == ([[1, 0], True], [0, 7])
+
+
+@pytest.mark.parametrize("key, to", [("enter", [0, 0]), ("shift-enter", [2, 0])])
+def test_its_keys_work_once_opened_again(chat, key, to):
+    c = chat(session(say("needle one"), say("needle two"), say("needle three"), done()))
+    find(c, "needle")
+    c.keys("enter")
+    c.keys("escape")
+    c.keys("ctrl-f")
+    c.keys(key)
+    assert c.probe()["hit"] == to
 
 
 @pytest.mark.parametrize("size", [(700, 900), (500, 700), (1400, 900)])

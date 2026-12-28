@@ -1032,7 +1032,7 @@ export default class Chat extends View {
   attach(terminal, cx) {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
-    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = null;
+    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = this.found = null;
     this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
@@ -1489,14 +1489,18 @@ export default class Chat extends View {
   }
 
   openFind(cx) {
-    this.find ??= { re: null, hit: null, been: [], marked: [], rows: new Map() };
+    if (!this.find) {
+      this.find = { re: null, hit: null, marked: [], rows: new Map() };
+      // The words of the last time go on from where they were: nothing moves till a key.
+      if (this.findInput.value()) this.search(cx, this.found?.q === this.findInput.value() ? this.found.hit : null);
+    }
     this.findInput.focus();
     this.findInput.set_selected_range({ start: 0, end: this.findInput.value().length });
     cx.notify();
   }
 
   closeFind(cx) {
-    const { marked } = this.find;
+    const { marked } = this.found = this.find;
     this.find = null;
     this.redrawRows(marked, cx);
     if (this.until == null && this.atBottom()) this.atEnd(this.scroll.offset().y);
@@ -1530,17 +1534,17 @@ export default class Chat extends View {
     return f.rows.get(i);
   }
 
-  search(cx) {
+  search(cx, hit) {
     const f = this.find, q = this.findInput.value();
     // An Enter reports a change too.
     if (!f || f.q === q) return;
     f.q = q;
     f.re = q.trim().length > 1 ? findRe(q) : null;
-    f.words = q.toLowerCase().trim().split(/\s+/); f.rows.clear(); f.been = []; f.hit = null; f.none = false;
+    f.words = q.toLowerCase().trim().split(/\s+/); f.rows.clear(); f.hit = hit ?? null; f.none = null;
     const was = f.marked;
     f.marked = f.re ? this.drawn().filter((i) => this.hits(i).length) : [];
     this.redrawRows([...was, ...f.marked], cx);
-    if (f.re) this.findUp(cx);
+    if (f.re && hit === undefined) this.findUp(cx);
     cx.notify();
   }
 
@@ -1550,14 +1554,28 @@ export default class Chat extends View {
     if (!f?.re) return;
     for (let i = Math.min(from?.i ?? Infinity, this.rows.length - 1); i >= 0; i--) {
       const all = this.hits(i), at = i === from?.i ? all.findIndex((h) => h.id === from.id && h.start === from.start) : all.length;
-      if (at > 0) { if (from) f.been.push(from); return this.goTo(all[at - 1], cx); }
+      if (at > 0) return this.goTo(all[at - 1], cx);
     }
-    f.none = true;
-    if (from) { f.been = []; f.hit = null; this.redrawRows([from.i], cx); }
-    cx.notify();
+    this.noMore("above", cx);
   }
 
-  findBack(cx) { const hit = this.find?.been.pop(); if (hit) this.goTo(hit, cx); }
+  // The next place down; past the last one, again from the start.
+  findBack(cx) {
+    const f = this.find, from = f?.hit;
+    if (!f?.re) return;
+    for (let i = from?.i ?? 0; i < this.rows.length; i++) {
+      const all = this.hits(i), at = i === from?.i ? all.findIndex((h) => h.id === from.id && h.start === from.start) : -1;
+      if (at + 1 < all.length) return this.goTo(all[at + 1], cx);
+    }
+    this.noMore("below", cx);
+  }
+
+  noMore(where, cx) {
+    const f = this.find, from = f.hit;
+    f.none = where; f.hit = null;
+    if (from) this.redrawRows([from.i], cx);
+    cx.notify();
+  }
 
   // About how tall a row is, or its text up to a place: enough to bring that place into view before it is laid out.
   tall(row, src) {
@@ -1570,7 +1588,7 @@ export default class Chat extends View {
   // A third of the way down the view, whichever rows have to be drawn for it.
   goTo(hit, cx) {
     const f = this.find, old = f.hit, row = this.rows[hit.i];
-    f.hit = hit; f.none = false;
+    f.hit = hit; f.none = null;
     if (row.kind === "edit") {
       if (this.look(row) === "head") row.open = true;
       const folded = (row.lines ?? editLines(row)).filter((l) => !l.more).reduce((n, l) => n + l.text.length + 1, 0);
@@ -1600,7 +1618,7 @@ export default class Chat extends View {
       .absolute().top(8).right(24).w(320).max_w("90%").h(36).px(12).gap(8).items_center().rounded(10)
       .border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(14)
       .child(Input.new(this.findInput).flex_1().min_w(0).text_size(14))
-      .when(Boolean(f.none), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(f.marked.length || f.rows.size ? "No more above" : "Not found")))
+      .when(Boolean(f.none), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(f.marked.length || f.rows.size ? `No more ${f.none}` : "Not found")))
       .child(div().id("find-close").flex_none().px(4).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).child("×").on_click((_e, cx) => this.closeFind(cx)));
   }
 
@@ -1969,7 +1987,7 @@ export default class Chat extends View {
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
-      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
+      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, none: this.find?.none ?? null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
 

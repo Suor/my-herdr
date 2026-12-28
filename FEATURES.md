@@ -140,8 +140,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     no gap, and the tool lines around them join into one. All show by default. It stays open while choosing; Esc or a click outside closes it.
     Images Claude read and mentioned in no answer show or hide the same way; those mentioned, and the person's own, always show.
     (`mods/chat`)
-48. Ctrl+F finds in the whole session, however long, from the end up: each Enter goes to the next match above, Shift+Enter back down, past
-    the first one it starts from the end again. Any case, words apart by Markdown marks too, also in diffs (a folded one unfolds). All matches are lit, the
+48. Ctrl+F finds in the whole session, however long, from the end up: each Enter goes to the next match above, Shift+Enter to the next below, past
+    the first or the last one it starts from the other end. Opened again, it goes on with the same words from the same place. Any case, words apart by Markdown marks too, also in diffs (a folded one unfolds). All matches are lit, the
     current one brighter, a third of the way down the chat. Esc closes it and leaves the chat there. **[t]** (`mods/chat`)
 49. Scrolling reaches the first message of any session: rows come as one nears an end of those drawn, and what is read stays put. **[t]** (`mods/chat`)
 50. A scrollbar at the right edge, always there when the chat is longer than the view, tells where in the whole session one is, not only
