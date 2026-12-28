@@ -160,3 +160,10 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 54. Enter or a click goes to an open one, and resumes a closed one in a new tab of its project's space, on its machine;
     a project with no space gets one. One open outside Herdr is told to be so, never started twice.
 55. Runs by programs (`claude -p`) are not listed. The list is there at once, and a machine out of reach is named.
+
+## The row of tabs (herdr-app, its `sheet-tabs`)
+
+56. Tabs shrink to share the row, the active one too, down to a few letters of the name, and only then the row
+    scrolls. The full name is in the tooltip. **[t]**
+57. A double click on a tab renames it, and never closes it, though it grows once chosen and its cross may come
+    under the pointer. **[t]**
