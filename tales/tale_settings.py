@@ -1,7 +1,8 @@
-"""Which diffs show: ../FEATURES.md 47."""
+"""Which diffs and images show: ../FEATURES.md 47."""
 import json
 
 import pytest
+from PIL import Image
 
 from conftest import CODE_BOXES, boxes, count, ink
 from records import *
@@ -163,3 +164,59 @@ def test_the_gear_is_level_with_the_first_line(chat):
     c.wait(300)
     grown = spot()
     assert (abs(above - below) <= 3, grown[0], grown[1] > below + 100) == (True, above, True), (above, below, grown)
+
+
+def images(c, look):
+    """Opens the settings, shows the images read or not, closes them."""
+    gear(c)
+    at(c, 13 + 58 * (look == "show") + 29, 50 + 13 + 32 * 4 + 27 + 13)
+    c.keys("escape")
+    c.wait(400)
+
+
+RED, BLUE = "#ff0000", "#0000ff"
+
+
+def test_images_read_hide_but_those_mentioned_show(chat):
+    c = chat(session(user("look"), read_image("/x/a.png", RED), tools("Bash"), read_image("/x/b.png", BLUE), say("See `b.png`."), done()))
+    c.wait(1500)
+    seen = lambda: [count(c.shot(), color, tol=10) > 9000 for color in (RED, BLUE)]
+    before = seen()
+    images(c, "hide")
+    hidden = seen()
+    images(c, "show")
+    assert (before, hidden, seen()) == ([True, True], [False, True], [True, True])
+
+
+def test_hidden_images_join_the_tool_lines_around_and_hold_after_a_restart(chat):
+    c = chat(session(say("intro"), read_image("/x/a.png", RED), tools("Bash"), read_image("/x/b.png", RED), say("end"), done()))
+    c.wait(1500)
+    images(c, "hide")
+    c.restart()
+    c.wait(500)
+    d = chat(session(say("intro"), tools("Read", "Bash", "Read"), say("end"), done()))
+    assert ink(c.shot(), (0, 0, 700, 300)) == ink(d.shot(), (0, 0, 700, 300))
+
+
+def test_the_persons_own_images_never_hide(chat, tmp_path):
+    f = tmp_path / "mine.png"
+    Image.new("RGB", (400, 300), RED).save(f)
+    c = chat(session(user_with_image("look at [Image #1]", f), say("ok"), done()))
+    c.wait(1500)
+    images(c, "hide")
+    assert count(c.shot(), RED, tol=10) > 9000
+
+
+def test_what_is_read_stays_in_place_as_images_hide(chat):
+    c = chat(session(*[say(f"answer {i} " * 60) + read_image(f"/x/{i}.png", RED) for i in range(16)], say("last " * 600), done()))
+    c.wait(1500)
+    c.wheel(300, 300, 1500 * c.zoom)
+    for _ in range(40):
+        if len(ink(c.shot(), (0, 0, 450, round(60 * c.zoom)))) == 3 and count(c.shot(), RED, (0, 0, 450, round(80 * c.zoom))) == 0: break
+        c.wheel(300, 300, 23)
+    img, seen = c.shot().crop((0, 0, 900, 120)).tobytes(), []
+    for look in ("hide", "show"):
+        images(c, look)
+        c.wait(600)
+        seen.append(c.shot().crop((0, 0, 900, 120)).tobytes() == img)
+    assert seen == [True, True]

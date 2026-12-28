@@ -161,9 +161,10 @@ function editHead({ file, hunks, content, shell }, cwd) {
   return [shell ? [`${shell} `, path, ""] : ["Update(", path, ")"], null, n("+"), n("-")];
 }
 // How each kind of diff shows: "diff", "head" (its header line, opened by a click) or "hide". Kept by Herdr for every chat.
-const DIFFS = "chat.diffs", SHOW = { edit: "diff", write: "diff", shell: "diff", outside: "diff" }, STRICT = ["diff", "head", "hide"];
+const DIFFS = "chat.diffs", SHOW = { edit: "diff", write: "diff", shell: "diff", outside: "diff", read: "diff" }, STRICT = ["diff", "head", "hide"];
 const KINDS = [["edit", "Claude's edits"], ["write", "New files"], ["shell", "By commands"], ["outside", "Outside the project"]];
 const LOOKS = [["diff", "Diff"], ["head", "Header"], ["hide", "Hide"]];
+const SETTINGS = [["Images in the chat", [["read", "Read, not mentioned"]], [["diff", "Show"], ["hide", "Hide"]]], ["Diffs in the chat", KINDS, LOOKS]];
 const diffsShown = () => ({ ...SHOW, ...herdr.shared(DIFFS) });
 // Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
 const withLines = (row, full) => Object.assign(row, { full, lines: editLines(row, full) });
@@ -1990,7 +1991,7 @@ export default class Chat extends View {
   allImages() {
     const out = [];
     for (const row of this.rows.slice(this.firstDrawn(), this.end())) {
-      const groups = row.kind === "image" ? row.named ? [] : [[{ row }]]
+      const groups = row.kind === "image" ? row.named || this.look(row) === "hide" ? [] : [[{ row }]]
         : row.kind === "user" ? [(row.pics ?? []).map((p) => ({ row: p, file: p.file })), namedFiles(row.text).files.filter((f) => PICTURE.test(f)).map((file) => ({ file }))]
         : row.kind === "text" ? pieces(row.text, row.images).filter((p) => p.images).map((p) => p.images) : [];
       for (const g of groups) for (const p of g) { const a = p.file ? this.imageFile(p.file) : this.imageData(p.row); if (a) out.push(a); }
@@ -2007,8 +2008,9 @@ export default class Chat extends View {
   // Rows get their views here, outside render where views can't be made; the last row may have grown since it drew.
   // How a row shows: an edit as its kind is set, or more tersely as files outside the project are; one opened by a click whole.
   look(row) {
-    if (row?.kind !== "edit") return row?.gone ? "hide" : "diff";
     const s = this.shows ??= diffsShown(), cwd = this.session?.cwd;
+    // An image named by an answer shows there, whatever is chosen for where it was read.
+    if (row?.kind !== "edit") return row?.gone || row?.kind === "image" && !row.user && s.read === "hide" ? "hide" : "diff";
     const kind = s[row.shell ? "shell" : row.content != null ? "write" : "edit"];
     const look = cwd && !row.file.startsWith(cwd + "/") && STRICT.indexOf(s.outside) > STRICT.indexOf(kind) ? s.outside : kind;
     return look === "head" && row.open ? "diff" : look;
@@ -2229,12 +2231,11 @@ export default class Chat extends View {
       // A press here is not one on the rows under it.
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_up("left", (_e, cx) => cx.stop_propagation())
       .absolute().right(0).bottom("100%").mb(6).w(360).max_w("100%").p(12).gap(6).rounded(10).border_1().border_color(t.input).bg(t.raised).shadow_md().text_size(13)
-      .child(div().text_color(t.dim).child("Diffs in the chat"))
-      .children(KINDS.map(([kind, label]) => h_flex().h(26).gap(8).items_center()
+      .children(SETTINGS.flatMap(([name, kinds, looks]) => [div().text_color(t.dim).child(name), ...kinds.map(([kind, label]) => h_flex().h(26).gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().child(label))
-        .child(h_flex().flex_none().rounded(6).bg(t.hover).children(LOOKS.map(([look, name]) => div().id(`show-${kind}-${look}`).w(58).h(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .child(h_flex().flex_none().rounded(6).bg(t.hover).children(looks.map(([look, name]) => div().id(`show-${kind}-${look}`).w(58).h(24).flex().items_center().justify_center().rounded(6).cursor_pointer()
           .text_color(s[kind] === look ? t.background : t.dim).when(s[kind] === look, (d) => d.bg(t.accent))
-          .child(name).on_click((_e, cx) => this.setShow(kind, look, cx)))))));
+          .child(name).on_click((_e, cx) => this.setShow(kind, look, cx))))))]));
   }
 
   cmdKey() { const s = this.session; return `${s?.machine ?? ""}:${s?.cwd ?? home()}`; }

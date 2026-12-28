@@ -134,6 +134,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     outside the project folder (the terser of the two wins): the diff, only its header line (`show` opens one), or nothing.
     One choice for all chats, kept over restarts, applied at once with what is read left in place. Hidden diffs leave
     no gap, and the tool lines around them join into one. All show by default. It stays open while choosing; Esc or a click outside closes it.
+    Images Claude read and mentioned in no answer show or hide the same way; those mentioned, and the person's own, always show.
     (`mods/chat`)
 48. Ctrl+F finds in the whole session, however long, from the end up: each Enter goes to the next match above, Shift+Enter back down, past
     the first one it starts from the end again. Any case, words apart by Markdown marks too, also in diffs (a folded one unfolds). All matches are lit, the
