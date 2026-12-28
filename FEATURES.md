@@ -41,7 +41,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     shrunk to it, in its own shape. A message naming more than
     eight files is a pasted log and stays as it is, as do code and things like `/api/users`.
 11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; an image a tool read shows under it at once, as in
-    Claude, and goes from there when an answer names its file (12), once out of sight, so nothing read moves. **[t]**
+    Claude, its room the right one before it is loaded, and goes from there when an answer names its file (12),
+    once out of sight, so nothing read moves. **[t]**
 12. Images in Claude's answer show after the paragraph naming them, a file read several times as last read, small and in one row of same-height thumbnails
     (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw. None is
     stretched over 100%, as in the viewer; the others in the row keep their size.

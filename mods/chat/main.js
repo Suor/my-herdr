@@ -25,10 +25,10 @@ const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 // pid → config dir (CLAUDE_CONFIG_DIR) → sessions/<pid>.json → projects/*/<sessionId>.jsonl
 // A terminal on another machine (`box/t1`) has its Claude and its files there.
 // Runs where the transcript is. `rows path from`: the complete lines after `from`, cut to what the chat
-// reads, after a "consumed-up-to total" line; an image keeps only its [line offset, index] to fetch it by.
+// reads, after a "consumed-up-to total" line; an image keeps only its [line offset, index] to fetch it by, and its size.
 // `image path offset index`: that image's base64.
 const TRANSCRIPT = `
-import json, sys
+import base64, json, struct, sys
 mode, path, start = sys.argv[1], sys.argv[2], int(sys.argv[3])
 def images(c):
     for b in c if isinstance(c, list) else []:
@@ -40,13 +40,30 @@ if mode == "image":
     o = json.loads(f.readline())
     print(list(images(o["message"]["content"] if "message" in o else o["attachment"]["prompt"]))[int(sys.argv[4])]["source"]["data"])
     sys.exit()
+# From its first bytes: the room for an image is the right one before it is loaded.
+def sides(data):
+    b = base64.b64decode(data[:64])
+    if b[:4] == b"\\x89PNG": return struct.unpack(">II", b[16:24])
+    if b[:3] == b"GIF": return struct.unpack("<HH", b[6:10])
+    if b[:4] == b"RIFF" and b[12:16] == b"VP8X": return [1 + int.from_bytes(b[i:i + 3], "little") for i in (24, 27)]
+    if b[:4] == b"RIFF" and b[12:16] == b"VP8L": n = int.from_bytes(b[21:25], "little"); return [1 + (n & 0x3fff), 1 + (n >> 14 & 0x3fff)]
+    if b[:4] == b"RIFF" and b[12:16] == b"VP8 ": return [v & 0x3fff for v in struct.unpack("<HH", b[26:30])]
+    if b[:2] != b"\\xff\\xd8": return None
+    b, i = base64.b64decode(data[:1 << 18]), 2
+    while i + 9 < len(b):
+        if 0xc0 <= b[i + 1] <= 0xcf and b[i + 1] not in (0xc4, 0xc8, 0xcc): return struct.unpack(">HH", b[i + 5:i + 9])[::-1]
+        i += 2 + int.from_bytes(b[i + 2:i + 4], "big")
+def kept(source, ref):
+    try: dim = sides(source["data"])
+    except Exception: dim = None
+    return {"media_type": source.get("media_type"), "ref": ref, "dim": dim}
 def slim(o, off):
     t = o.get("type")
     if t == "attachment":
         a = o.get("attachment")
         ok = isinstance(a, dict) and a.get("type") == "queued_command"
         if ok:
-            for k, im in enumerate(images(a.get("prompt"))): im["source"] = {"media_type": (im.get("source") or {}).get("media_type"), "ref": [off, k]}
+            for k, im in enumerate(images(a.get("prompt"))): im["source"] = kept(im.get("source") or {}, [off, k])
         return {"type": t, "attachment": {k: a.get(k) for k in ("type", "prompt", "origin")}} if ok else None
     if t == "system" and o.get("subtype") == "turn_duration": return {"type": t, "subtype": "turn_duration"}
     if t == "queue-operation":
@@ -55,7 +72,7 @@ def slim(o, off):
         return {"type": t, "operation": o["operation"], "content": c} if ok else None
     if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
     c = (o.get("message") or {}).get("content")
-    for k, im in enumerate(images(c)): im["source"] = {"media_type": (im.get("source") or {}).get("media_type"), "ref": [off, k]}
+    for k, im in enumerate(images(c)): im["source"] = kept(im.get("source") or {}, [off, k])
     if isinstance(c, list):
         keep = []
         for b in c:
@@ -242,7 +259,7 @@ const words = (s) => (userText(s) || s).replace(CHIP, "[Image]").replace(/\s+/g,
 const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
 const fileName = (p) => baseName(p.replace(/\/+$/, ""));
 const blocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
-const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.source?.ref, media: b.source?.media_type, user: true });
+const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.source?.ref, dim: b.source?.dim, media: b.source?.media_type, user: true });
 
 // One record → rows appended to `rows`: {kind: user|text|thinking|tools|image, ...}.
 function addRecord(rows, o) {
@@ -278,7 +295,7 @@ function addRecord(rows, o) {
       }
       else if (b.type === "image") pics.push(userPic(b));
       else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") {
-        const read = { kind: "image", data: c.source?.data, ref: c.source?.ref, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id), at: rows.length };
+        const read = { kind: "image", data: c.source?.data, ref: c.source?.ref, dim: c.source?.dim, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id), at: rows.length };
         rows.push(read);
         (rows.read ??= []).push(read);
       }
@@ -1810,6 +1827,12 @@ export default class Chat extends View {
     });
   }
 
+  // A picture of a row, or of a message of one's own: loading, it has its size but no path.
+  picture(p) {
+    const row = p.row ?? p, a = p.file ? this.imageFile(p.file) : this.imageData(row);
+    return a ?? (row.dim ? { w: row.dim[0], h: row.dim[1] } : null);
+  }
+
   imageFile(path) {
     const abs = absPath(path, this.session?.cwd ?? home());
     const name = `file-${hash(abs)}${abs.slice(abs.lastIndexOf("."))}`;
@@ -1880,7 +1903,7 @@ export default class Chat extends View {
   // Every row has three slots and a spare, so the same gaps: rows share one height, and a lone image stays about
   // 240px tall in the 852px column.
   pics(id, images, t) {
-    const assets = images.map((p) => p.file ? this.imageFile(p.file) : this.imageData(p.row)).filter((a, k) => !(images[k].named && a === false));
+    const assets = images.map((p) => this.picture(p)).filter((a, k) => !(images[k].named && a === false));
     if (!assets.length) return div();
     const ratio = (a) => a ? a.w / a.h : 4 / 3, avg = assets.reduce((s, a) => s + ratio(a), 0) / assets.length, rows = [];
     for (let i = 0; i < assets.length; i += 3) rows.push(assets.slice(i, i + 3));
@@ -1903,9 +1926,9 @@ export default class Chat extends View {
   thumb(id, a, t, ratio) {
     const most = a ? a.w * this.own(a) : Infinity;
     return div().id(id).when(Number.isFinite(most), (el) => el.max_w(most)).relative().child(div().w_full().pb(`${100 / ratio}%`))
-      .child(a ? image(a.path).absolute().top(0).left(0).size_full()
+      .child(a?.path ? image(a.path).absolute().top(0).left(0).size_full()
         : div().absolute().top(0).left(0).size_full().text_color(t.dim).child(a === false ? "[image unavailable]" : "…"))
-      .when(Boolean(a), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); }));
+      .when(Boolean(a?.path), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); }));
   }
 
   // A thumbnail; the click opens the chat's images over the whole window.
@@ -1914,8 +1937,8 @@ export default class Chat extends View {
     if (!a) return div().text_color(t.dim).when(Boolean(height), (el) => el.h(height)).child("…");
     const k = height ? Math.min(height / a.h, this.own(a)) : Math.min(1, 720 / a.w, 360 / a.h);
     // No wider than its place, in its own shape: a padding is a share of the width.
-    return div().id(id).relative().w(a.w * k).max_w_full().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); })
-      .child(div().w_full().pb(`${100 * a.h / a.w}%`)).child(image(a.path).absolute().top(0).left(0).size_full());
+    return div().id(id).relative().w(a.w * k).max_w_full().when(Boolean(a.path), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); }))
+      .child(div().w_full().pb(`${100 * a.h / a.w}%`)).when(Boolean(a.path), (el) => el.child(image(a.path).absolute().top(0).left(0).size_full()));
   }
 
   // A file over the text: its thumbnail, or a sheet with its extension; a click opens it.
@@ -1942,7 +1965,7 @@ export default class Chat extends View {
     for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
     return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")
       .when(pics.length + files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(8)
-        .children(pics.map((p, k) => this.captioned(this.pic(`${id}-pic-${k}`, p.file ? this.imageFile(p.file) : this.imageData(p), t, 64), label(k), t)))
+        .children(pics.map((p, k) => this.captioned(this.pic(`${id}-pic-${k}`, this.picture(p), t, 64), label(k), t)))
         .children(files.map((f, k) => this.card(`${id}-file-${k}`, f, fileName(f), t)))))
       .child(view));
   }

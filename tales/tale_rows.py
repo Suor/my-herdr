@@ -118,6 +118,20 @@ def test_a_small_image_is_not_stretched(chat):
     assert (box[2] - box[0], box[3] - box[1]) == (pytest.approx(40, abs=2), pytest.approx(30, abs=1))
 
 
+@pytest.mark.parametrize("format", ["PNG", "JPEG", "GIF", "WEBP"])
+def test_an_image_has_its_room_before_it_is_loaded(chat, format):
+    tall = []
+    for held in "identify", None:
+        c = chat(session(user("look"), say("ok"), done()))
+        c.step("hold", held)
+        c.append(read_image("/x/a", "#ff0000", (80, 60), format) + [r for i in range(40) for r in say(f"part {i}")] + done())
+        c.wait(1500)
+        tall.append((c.probe()["scroll"]["c"],))
+        c.keys("pageup pageup pageup"); c.wait(600)
+        tall[-1] += (count(c.shot(), RED, tol=40) > 0,)
+    assert (tall[0][0], [t[1] for t in tall]) == (tall[1][0], [False, True])
+
+
 def test_a_small_image_leaves_the_others_as_they_were(chat, tmp_path):
     def widths(last):
         files = []
