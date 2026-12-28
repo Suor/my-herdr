@@ -693,7 +693,8 @@ class Bar extends View {
 // The message what is read answers, once it has gone out above.
 class Asked extends View {
   init(props) { this.chat = props.chat; }
-  render() { return this.chat.drawAsked(); }
+  // Moved as it is drawn, with the rows: a frame later its edge would crawl over them.
+  render() { this.chat.moveAsked(); return this.chat.drawAsked(); }
 }
 
 export default class Chat extends View {
@@ -1390,19 +1391,29 @@ export default class Chat extends View {
 
   // As if it stood right above the view: it comes in and goes out by as much as is scrolled.
   moveAsked(cx) {
-    const was = this.askedOf, now = this.askedOf = { y: this.scroll.offset().y, c: this.scroll.content_size().height, first: this.first };
+    const c = this.scroll.content_size().height, y = Math.max(0, Math.min(c - this.scroll.viewport_size().height, this.scroll.offset().y));
+    const was = this.askedOf, now = this.askedOf = { y, c, first: this.first };
     const same = was?.c === now.c && was.first === now.first;
-    if (same && was.y === now.y) return;
     // Rows drawn or grown move the pixels, not the reading.
-    const by = same ? was.y - now.y : 0, i = this.asked();
+    const by = same ? was.y - now.y : 0;
+    // As it is drawn the place told is still that of the last frame.
+    const i = now.i = this.asked(cx ? 0 : -by);
+    if (same && !by && was.i === i) return;
     const out = i == null ? 0 : Math.max(0, Math.min(ASKED, (this.askedOut ?? 0) + (by < 0 || this.up ? by : 0)));
     if (out === (this.askedOut ?? 0) && (!out || i === this.askedAt)) return;
     this.askedOut = out; this.askedAt = out ? i : null;
-    cx.notify(this.over);
+    cx?.notify(this.over);
   }
 
-  asked() {
-    const top = this.drawn()[this.scroll.place?.()?.[1]?.[0]];
+  // The message answered by what is `by` pixels below the top.
+  asked(by = 0) {
+    const rows = this.drawn(), at = this.scroll.place?.()?.[1], tall = (k) => this.rows[rows[k]]?.drawn ?? 0;
+    let k = at?.[0], y = k == null ? 0 : at[1] * tall(k) + by;
+    if (by) {
+      while (y < 0 && k > 0) y += tall(--k);
+      while (y >= tall(k) && k < rows.length - 1) y -= tall(k++);
+    }
+    const top = rows[k];
     if (top == null || this.rows[top].kind === "user") return null;
     const i = this.rows.slice(0, top).findLastIndex((r) => r.kind === "user");
     return i < 0 ? null : i;
@@ -2344,7 +2355,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) this.heads(e.delta.y > 0); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows

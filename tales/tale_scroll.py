@@ -150,6 +150,42 @@ def test_the_message_answered_comes_in_and_goes_out_as_far_as_is_scrolled(chat):
     assert seen == [pytest.approx(v, abs=1) for v in (0, 12, 20, 31, 21, 11, 0, 5)]
 
 
+def test_the_message_answered_never_covers_itself(chat):
+    c = chat(session(long(), done()))
+    c.wheel(300, 300, 1500)
+    seen = []
+    for by in [600, -300, 40, 40, 700, -90, 250, 250, 33, 33, 33, 33, 33, 33] * 2:
+        c.wheel(300, 300, by * c.zoom)
+        p = c.probe()
+        # The odd rows are answers.
+        seen.append(p["asked"] is None or (p["first"] + p["place"][1][0]) % 2 == 1)
+    assert seen == [True] * 28
+
+
+def test_the_message_answered_moves_in_the_same_frame_as_the_text(chat):
+    c = chat(session(user("a question"), say("\n\n".join(f"part {i}" for i in range(80))), done()))
+    c.wait(500)
+    c.wheel(300, 300, 400)
+    c.wheel(300, 300, -200)
+    path = c.dir / "frame.png"
+
+    def look(img):
+        """Where the line ends and the tops of the texts below it, in shot pixels."""
+        img = img.convert("RGB")
+        edge = next(y for y in range(200) if img.getpixel((round(350 * c.zoom) * 2, y)) == (255, 255, 255))
+        ink = {y for y in range(150, 1000) if any(img.getpixel((x, y)) != (255, 255, 255) for x in range(round(24 * c.zoom) * 2, round(40 * c.zoom) * 2))}
+        return edge, [y for y in ink if y - 1 not in ink]
+    was, moved = look(c.shot()), []
+    for by in (5, 7.3, 6.4, 9, -5, -7.3, -6.4):
+        c.step("wheel", 300, 300, by * c.zoom, str(path))
+        now = look(Image.open(path))
+        # As much as the edge moved, or a pixel off by rounding, the texts did.
+        moved.append(any({y + now[0] - was[0] + off for y in was[1] if 300 < y < 800} <= set(now[1]) for off in (-1, 0, 1)) and now[0] != was[0])
+        was = now
+        c.wait(100)
+    assert moved == [True] * 7
+
+
 def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is_at_the_top(chat):
     c = chat(session(long(), done()))
     c.wait(500)
