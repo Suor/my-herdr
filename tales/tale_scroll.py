@@ -86,8 +86,9 @@ def test_far_from_the_end_next_counts_and_scrolls_a_page_too(chat):
     c = chat(session(*[user(f"ask {i}") + say(f"answer {i} " * 60) + done() for i in range(400)]), pane="p1", terminal="t1")
     c.wait(500)
     c.drag((693, 800), (693, 300))
-    c.wait(800)
-    p = c.probe()
+    for _ in range(100):
+        if (p := c.probe())["until"] is not None and p["nexts"]: break
+        c.wait(50)
     assert (p["until"] is None, p["unseen"]) == (False, False)
     mine, replies = [int(n.split()[0]) for n in p["nexts"].split(" · ")]
     assert (mine > 100, abs(mine - replies) <= 1) == (True, True)
