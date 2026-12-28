@@ -1,4 +1,6 @@
 """The row of tabs, herdr-app's own `defaults/mods/sheet-tabs`."""
+import shutil
+
 import pytest
 
 from conftest import HERDR, Chat
@@ -14,7 +16,9 @@ def tabs(harness, tmp_path):
     made = []
 
     def open(n, active=0, width=900, zoom=1):
-        c = Chat(harness, tmp_path / f"t{len(made)}", [], (width, 60), {}, HERDR / "defaults/mods/sheet-tabs", zoom=zoom)
+        # A mod run gets the API types written beside it: not into herdr-app's sources.
+        mod = shutil.copytree(HERDR / "defaults/mods/sheet-tabs", tmp_path / f"m{len(made)}/sheet-tabs")
+        c = Chat(harness, tmp_path / f"t{len(made)}", [], (width, 60), {}, mod, zoom=zoom)
         made.append(c)
         for m in ("sheet-tabs", "tabs", "pane", "files", "changes"): (c.home / "mods" / m).symlink_to(HERDR / "defaults/mods" / m)
         c.step("state", "panes", [{"id": f"p{i}", "tab": f"t{i}", "terminal": f"x{i}", "title": "", "program": PROGRAMS[i % 5]} for i in range(n)])
