@@ -539,11 +539,11 @@ function askBox(terminal) {
 // Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
 const POS = "positions", KEEP = 50;
 function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
-function savePos(path, { y, h, c, w, place, row, first, until, unseen, n, fresh }) {
+function savePos(path, { y, h, c, w, place, row, first, until, unseen, n, fresh, own }) {
   let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
   const was = all[path];
-  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until && was.unseen === unseen && was.n === n) return;
-  all[path] = { y, h, c, w, place, row, first, until, unseen, n, fresh, at: Date.now() };
+  if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until && was.unseen === unseen && was.n === n && was.own === own) return;
+  all[path] = { y, h, c, w, place, row, first, until, unseen, n, fresh, own, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
   localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
 }
@@ -759,7 +759,7 @@ export default class Chat extends View {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
-        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length, fresh: this.fresh });
+        if (this.session?.path && this.view.h > 0) savePos(this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length, fresh: this.fresh, own: this.followed() });
       }
       // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
       const s = this.session;
@@ -1097,7 +1097,10 @@ export default class Chat extends View {
     const pos = !before && this.rows.length ? loadPos(s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
-    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; if (pos.row != null && this.crowded()) this.drawAround(pos.row); this.syncViews(cx); this.hold({ ...pos, more }, cx); }
+    // An answer followed then has been followed since: its message is at the top, or the end is in view.
+    const to = more && pos.own != null ? this.rows.findIndex((r, i) => i >= pos.own && r.kind === "user") : -1;
+    if (to >= 0) Object.assign(pos, { row: to, place: [[0, 0], [-1, 0]] });
+    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = to >= 0 ? null : pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; if (pos.row != null && this.crowded()) this.drawAround(pos.row); this.syncViews(cx); this.hold({ ...pos, more }, cx); }
     cx.notify();
   }
 
@@ -1560,6 +1563,12 @@ export default class Chat extends View {
 
   // Scrolled up, the reader stays there, whoever writes.
   follows() { return this.stick || (this.until == null && this.atBottom()); }
+
+  // The row of the message whose answer is followed; one still to land comes after all.
+  followed() {
+    if (!this.stick || this.cap == null && this.toOwn == null) return undefined;
+    return this.toOwn ?? (this.pending.length ? this.rows.length : this.rows.findLastIndex((r) => r.kind === "user"));
+  }
 
   topAt() { const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]]; return top == null ? null : top + place[1][1]; }
 

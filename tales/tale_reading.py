@@ -208,6 +208,33 @@ def test_what_is_still_to_be_read_is_told_after_a_restart(chat, up, late):
     assert (read(c), p["unseen"], p["nexts"]) == (before, True, "2 replies" if up else "1 reply")
 
 
+@pytest.mark.parametrize("sent", [False, True])
+@pytest.mark.parametrize("size", [1, 60])
+def test_an_answer_followed_is_followed_through_a_restart_not_on_screen(chat, size, sent):
+    c = chat(of_long_answers(), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    mine = c.probe()["rows"]
+    if sent:
+        c.type("go")
+        c.keys("enter")
+    else: c.append(user("go"))
+    c.wait(700)
+    away(c)
+    c.append((user("go") if sent else []) + [r for i in range(size) for r in say(f"a step {i}")])
+    c.wait(500)
+    c.step("restart")
+    c.wait(500)
+    back(c)
+    s = c.probe()["scroll"]
+    seen = [read(c) == (mine, 0) if size > 1 else abs(s["c"] - s["h"] - s["y"]) < 2]
+    # And on, until the message is at the top.
+    c.append(say("more " * 900))
+    c.wait(1000)
+    assert (seen, read(c)) == ([True], (mine, 0))
+
+
 @pytest.mark.parametrize("new", [0, 40])
 def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
     c = chat(of_long_answers(), pane="p1")
