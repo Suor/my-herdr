@@ -256,6 +256,27 @@ def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
         assert read(c) == before
 
 
+@pytest.mark.parametrize("together", [True, False])
+@pytest.mark.parametrize("up", [0, 3000, 10**6])
+def test_a_message_landing_after_a_mod_reload_not_on_screen_is_followed_only_from_the_end(chat, up, together):
+    c = chat(of_long_answers(40), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    if up: c.wheel(300, 300, up)
+    c.wait(500)
+    before, mine = read(c), c.probe()["rows"]
+    away(c)
+    c.step("copy", "hide")
+    c.wait(500)
+    answer = say("more " * 900) + done()
+    for part in [user("go") + answer] if together else [user("go"), answer]:
+        c.append(part)
+        c.wait(700)
+    back(c)
+    assert (read(c), c.probe()["unseen"]) == (before if up else (mine, 0), True)
+
+
 @pytest.mark.parametrize("reloads", [1, 2])
 def test_a_chat_not_seen_since_a_restart_keeps_its_place_through_a_mod_reload(chat, reloads):
     c = chat(of_long_answers(40), pane="p1")

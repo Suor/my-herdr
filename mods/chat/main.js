@@ -826,7 +826,7 @@ export default class Chat extends View {
       if ((this.wheeled || Date.now() - this.glideAt < 700) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
-      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
+      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && v > 0 && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
       this.lifted();
       if (this.stick && !this.restore && !this.lift && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
@@ -1112,9 +1112,11 @@ export default class Chat extends View {
     if (before) this.letGo(cx);
     const own = this.rows.slice(before).some((r) => r.kind === "user");
     const asked = before && !own && this.rows.length > before && this.cap == null && this.mine == null && this.follows() ? this.unanswered() : null;
-    this.toOwn = asked != null && this.topAt() != null && this.topAt() <= asked + 0.01 ? asked : null;
+    // Never drawn since, it is still to go to the message.
+    const going = this.toOwn != null && !this.scroll.viewport_size().height ? this.toOwn : null;
+    this.toOwn = going ?? (asked != null && this.topAt() != null && this.topAt() <= asked + 0.01 ? asked : null);
     if (this.toOwn != null) this.stick = true;
-    else if (before && this.follows() && own) { this.cap ??= this.ownAt(cx); this.mine = this.cap; this.stick = true; }
+    else if (before && this.follows() && own) { this.cap ??= this.ownAt(cx); if (this.cap == null) this.toOwn = this.rows.findIndex((r, i) => i >= before && r.kind === "user"); this.mine = this.cap; this.stick = true; }
     else if (before && this.rows.length > before && this.cap == null) { if (own && !this.pending.length) this.mine = this.until == null ? this.ownAt(cx) : null; if (!this.unseen) this.fresh = this.atBottom() ? { from: before, at: this.topAt() } : null; this.stick = false; this.unseen = true; this.readAt = Date.now(); }
     const names = namesAll();
     let named = false;
@@ -1306,7 +1308,8 @@ export default class Chat extends View {
   }
 
   // Where a message of one's own coming now begins. A new width is counted in first, or it would be once more after.
-  ownAt(cx) { this.reflowed(cx); return this.scroll.content_size().height - FOOT; }
+  // Null in a copy never drawn: it has no heights yet.
+  ownAt(cx) { this.reflowed(cx); const c = this.scroll.content_size().height; return c ? c - FOOT : null; }
 
   // The remembered height would leave a void over the rows at another width, and push them up by what comes below.
   letGo(cx) {
@@ -1635,6 +1638,9 @@ export default class Chat extends View {
 
   atBottom() {
     const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
+    // A copy never drawn is where the last one was.
+    const was = v.height ? null : this.restore ?? this.view;
+    if (was) return was.y + was.h >= was.c - 1;
     return !this.rows.length || o.y + v.height >= c.height - 1;
   }
 
