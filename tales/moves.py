@@ -60,7 +60,8 @@ def unasked(events):
             # At the end, it stays there, whatever comes or goes, and a taller or wider view over it shows more above.
             if not (left < 2 and (left_before < 2 or now["h"] > before["h"]) or left_before < 2 and left < now["h"] and not same or before.get("stick") and now["at"] >= before["at"]): yield t, "moved by itself", before, now, trail
         elif acts and {a[1] for a in acts} == {"wheel"} and far > 3 * wheel + 1500: yield t, "moved farther than scrolled", before, now, trail
-        elif left_before < 2 < left and now["rows"] > before["rows"] and before["own"] > max(old, now["row"]) and not now.get("stick") and now["y"] == before["y"]:
+        elif left_before < 2 < left and now["rows"] > before["rows"] and before["own"] > max(old, now["row"]) and not now.get("stick") and now["y"] == before["y"] \
+                and not abs((before.get("mine") or -1) - before["y"]) < 20:  # at the top already
             yield t, "answer not followed", before, now, trail
 
 
