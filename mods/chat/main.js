@@ -524,33 +524,40 @@ function textPieces(out, md, left, heard) {
   }
 }
 
+// The terminal's last rows as text, and the row they begin at. Null without a view of it.
+// Only the text crosses over: a screen of cells is thousands of objects to make.
+function lastRows(terminal, count) {
+  const total = terminalRows(terminal, 0, 0)?.total;
+  if (!total) return null;
+  const from = Math.max(0, total - count);
+  const texts = herdr.terminalText?.(terminal, from, count)?.rows ?? terminalRows(terminal, from, count).rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+  return { total, from, texts };
+}
+
 // Claude's prompt box: the rows between the last two rules, "❯ " then two-space indents.
 // Its TUI wraps lines itself, so a row break is a newline unless the next word wouldn't have fit.
 // Returns the draft and, per box row, its screen row and where it starts in the draft.
-function promptBox(terminal) {
-  const total = terminalRows(terminal, 0, 0)?.total;
-  if (!total) return null;
-  const from = Math.max(0, total - 100);
-  const rows = terminalRows(terminal, from, total - from).rows;
-  const texts = rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+function promptBox(terminal, { from, texts } = lastRows(terminal, 100) ?? {}) {
+  if (!texts) return null;
   const rules = texts.flatMap((s, i) => /^─{8,}$/.test(s) ? [i] : []);
   if (rules.length < 2) return null;
   const [a, b] = rules.slice(-2);
   if (!texts[a + 1]?.startsWith("❯")) return null;
+  const rows = terminalRows(terminal, from + a, b - a).rows;
   // Without faint marks a hint can't be told from a draft: the draft then stays in Claude's prompt.
-  if (rows[a + 1].cells[0]?.faint === undefined) return null;
-  const width = rows[a].cells.length - 4;
+  if (rows[1].cells[0]?.faint === undefined) return null;
+  const width = rows[0].cells.length - 4;
   // Claude's hints are faint: they aren't the draft.
   const typed = (i) => rows[i].cells.map((c) => c.faint ? " " : c.text || " ").join("").trimEnd().slice(2);
   let draft = "";
   const lines = [];
-  for (let i = a + 1; i < b; i++) {
+  for (let i = 1; i < b - a; i++) {
     const cells = rows[i].cells.slice(2), text = typed(i);
-    if (i > a + 1) {
+    if (i > 1) {
       const prev = typed(i - 1), word = text.split(" ")[0];
       draft += prev.length + 1 + word.length > width ? " " : "\n";
     }
-    lines.push({ row: from + i, at: draft.length, cells });
+    lines.push({ row: from + a + i, at: draft.length, cells });
     draft += text;
   }
   return { draft, lines };
@@ -573,10 +580,8 @@ function offsetAt(box, cell) {
 // run between two dashed rules, the question, its options ("❯" marks the current one) with indented details, the keys.
 // One taller than the terminal has its top cut, so it is told from the bottom up. `waits`: Claude says it waits.
 function askBox(terminal, waits) {
-  const total = terminalRows(terminal, 0, 0)?.total;
-  if (!total) return null;
-  const from = Math.max(0, total - 100);
-  const texts = terminalRows(terminal, from, total - from).rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+  const { texts } = lastRows(terminal, 100) ?? {};
+  if (!texts) return null;
   const width = Math.max(...texts.map((s) => s.length));
   // A dialog's top is a ─ or ▔ rule; the prompt box's starts with "❯", and isn't one.
   const a = texts.findLastIndex((s) => /^[─▔]{8,}$/.test(s));
@@ -650,9 +655,13 @@ function savePos(path, { y, h, c, w, place, row, first, until, unseen, n, fresh,
 }
 
 // What was typed, by terminal: a reload or restart makes a new copy that finds no old one to take it from.
-// Every open chat looks many times a second, and each answer is copied whole into JS: for a moment one serves all.
-let seenPanes = { at: 0, list: [] };
-const panesNow = () => (Date.now() - seenPanes.at < 100 ? seenPanes : (seenPanes = { at: Date.now(), list: panes() })).list;
+// Every open chat looks many times a second, and each answer is copied into JS: for a moment one serves every look at a pane.
+const seen = new Map();
+function paneNow(id) {
+  let was = seen.get(id);
+  if (!(Date.now() - was?.at < 100)) seen.set(id, was = { at: Date.now(), pane: !id ? null : herdr.pane ? herdr.pane(id) : panes().find((p) => p.pane === id) });
+  return was.pane;
+}
 const agentIn = (p) => p?.program?.key ? ["claude", "codex"].find((k) => k === p.program.key) : { "claude-code": "claude", codex: "codex" }[p?.app];
 
 const QUIT_MS = 1500;
@@ -890,7 +899,7 @@ export default class Chat extends View {
       this.lifted();
       if (this.stick && !this.restore && !this.lift && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
-      const p = panesNow().find((p) => p.pane === pane), status = p?.status;
+      const p = paneNow(pane), status = p?.status;
       // Herdr keeps this copy while the pane shows its terminal: shown again, it takes the draft back.
       this.tab = p?.tab;
       const viewed = p?.view === "chat";
@@ -993,7 +1002,7 @@ export default class Chat extends View {
     if (!path) return;
     if (this.sizes) { this.log("sizes", this.sizes); this.sizes = null; }
     if (path !== this.logged?.path) { this.logged = { path }; this.log("chat", { terminal: this.session.terminal, path }); }
-    const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = panesNow().find((p) => p.pane === props()?.pane);
+    const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = paneNow(props()?.pane);
     const view = { y, h, c, w, rows, first: this.first, until: this.until, pinned: this.pinned, minH: this.minH, stick: this.stick, cap: this.cap, mine: this.mine, unseen: this.unseen,
       shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: settings().zoom, moving: Boolean(this.restore || this.toOwn != null && this.frames === this.brought?.frame || this.target || this.lift || !this.settled()) };
     const [row, share] = this.scroll.place?.()?.[1] ?? [], key = JSON.stringify([view, row, share]);
@@ -1011,10 +1020,10 @@ export default class Chat extends View {
     if (!total) return;
     // Rows are thousands of cells to copy: not again while nothing came.
     if (version != null && version === was?.version) { was.at = Date.now(); return; }
-    const lines = terminalRows(t, Math.max(0, total - 60), 60).rows.map((r) => r.cells.map((c) => c.text).join(""));
+    const read = lastRows(t, 100), lines = read.texts.slice(-60);
     const changed = lines.filter((s, i) => s !== was?.lines[i]).length;
     this.screen = { at: Date.now(), version, lines };
-    if (changed) this.log("terminal", { total, changed, draft: promptBox(t)?.draft.length });
+    if (changed) this.log("terminal", { total, changed, draft: promptBox(t, read)?.draft.length });
   }
 
   saveLog() {
@@ -1096,7 +1105,7 @@ export default class Chat extends View {
   }
 
   shown() {
-    const pane = props()?.pane, tab = panesNow().find((p) => p.pane === pane)?.tab;
+    const tab = paneNow(props()?.pane)?.tab;
     return !tab || focused()?.tab === tab;
   }
 
@@ -1346,7 +1355,7 @@ export default class Chat extends View {
     for (const text of texts) this.queued.delete(text);
     cx.notify();
     // Behind its terminal the chat leaves them in Claude's prompt, and takes them as any draft once shown.
-    const p = panesNow().find((p) => p.pane === props()?.pane);
+    const p = paneNow(props()?.pane);
     if (p && p.view !== "chat") return;
     // Ctrl-U takes a screen line, then its break; spare ones do nothing.
     for (let i = texts.reduce((n, s) => n + 2 * s.split("\n").length + s.length / 20, 2); i > 0; i--) this.key("ctrl-u");
@@ -1943,7 +1952,7 @@ export default class Chat extends View {
 
   // The draft moves between Claude's prompt and this input, cursor and all, so only one holds it.
   takeDraft(terminal, cx) {
-    const box = terminal && (agentIn(panesNow().find((p) => p.terminal === terminal)) === "codex" ? codexBox : promptBox)(terminal), lent = this.lent;
+    const box = terminal && (agentIn(panes().find((p) => p.terminal === terminal)) === "codex" ? codexBox : promptBox)(terminal), lent = this.lent;
     this.lent = null;
     // Emptied in the terminal: so is the input. Without a screen to read, the input stays as it was.
     if (lent != null && box && !box.draft) { this.input.set_value(""); this.attached = []; cx.notify(); }
