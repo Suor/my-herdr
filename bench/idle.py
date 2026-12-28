@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""How much CPU an idle herdr-app takes, compared between builds.
+"""How much CPU herdr-app takes, idle or with agents working, compared between builds.
 
-    bench/idle.py [--cases some,all,one,terminals] [--windows focused,unfocused,hidden] [--perf] [label=<herdr-app>,<mods dir> ...]
+    bench/idle.py [--cases some,all,one,terminals,behind,behind-terminal,working] [--windows focused,unfocused,hidden] [--perf] [label=<herdr-app>,<mods dir> ...]
 
 Each variant and case gets a window nobody sees: its own compositor, D-Bus, home, and two cores, the second being
 "machine p1" the panes are on, as at the person's. Variants run side by side on a performance core each and swap
@@ -13,8 +13,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BASE = Path(os.environ.get("BENCH_BASE") or Path.home() / ".cache/herdr-idle")
-# Panes, spaces, how many of them show as chats: those opened since the start, as at the person's ("some"), or all.
-CASES = {"some": (19, 9, 7), "all": (19, 9, 19), "one": (1, 1, 1), "terminals": (19, 9, 0)}
+# Panes, spaces, how many of them show as chats: those opened since the start, as at the person's ("some"), or all;
+# then which of them work, counted from the one on screen: 0. "behind" has 5 working in tabs not seen, 3 of them chats.
+CASES = {"some": (19, 9, 7), "all": (19, 9, 19), "one": (1, 1, 1), "terminals": (19, 9, 0),
+         "behind": (19, 9, 7, {2, 3, 4, 9, 14}), "behind-terminal": (19, 9, 0, {2, 3, 4, 9, 14}), "working": (19, 9, 7, {0, 2, 3, 4, 9, 14})}
+IDLE = ["some", "all", "one", "terminals"]
 WINDOWS = ["focused", "unfocused", "hidden"]
 CORE = Path(shutil.which("herdr-core") or Path.home() / ".local/bin/herdr-core")
 
@@ -43,7 +46,7 @@ class Instance:
         # Never the person's bus: kwin is scripted below.
         assert os.environ["DBUS_SESSION_BUS_ADDRESS"].startswith("unix:path=/tmp/dbus-"), "not a private D-Bus"
         self.case, self.app, self.procs, self.window = case, app, [], None
-        self.root = root = BASE / "r" / f"{case[:5]}-{label}"
+        self.root = root = BASE / "r" / f"{list(CASES).index(case)}-{label}"
         shutil.rmtree(root, ignore_errors=True)
         for d in ("run", "state", ".local/share", "claude/sessions", "work"): (root / d).mkdir(parents=True)
         (root / "run").chmod(0o700)
@@ -86,10 +89,12 @@ class Instance:
         self.call(CORE, "machine", "add", "--name", "p1", "--session", "far", "--via", "sh -c")
         self.window = self.spawn("app", self.app)
         self.call(self.app, "status", tries=100)
-        panes, spaces, chats = CASES[self.case]
+        panes, spaces, chats, *rest = CASES[self.case]
+        working = rest[0] if rest else ()
         sessions = sorted((self.root / "claude/projects").glob("*/*.jsonl"), key=lambda p: p.stat().st_size)[-panes:]
         for i, s in enumerate(sessions):
             argv = [str(BASE / "bin/claude"), s.stem, f"session {i}", str(HERE / "claude-screen.txt")]
+            if panes - 1 - i in working: argv += [str(s), last_uuid(s)]
             if i < spaces:
                 work = self.root / "work" / f"repo{i}"
                 subprocess.run(["git", "clone", "-q", "--shared", str(HERE.parent), str(work)], check=True)
@@ -120,6 +125,12 @@ class Instance:
         for p in self.procs:
             try: p.wait(5)
             except subprocess.TimeoutExpired: p.kill()
+
+
+def last_uuid(transcript):
+    with open(transcript, "rb") as f:
+        f.seek(max(0, os.path.getsize(transcript) - 2_000_000))
+        return next((r["uuid"] for r in map(json.loads, reversed(f.read().splitlines()[1:])) if r.get("uuid")), "")
 
 
 def until(ready, what, secs=20):
@@ -174,7 +185,7 @@ def child(spec):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("variants", nargs="*", default=[f"now={shutil.which('herdr-app') or Path.home() / 'projects/herdr-app/target/release/herdr-app'},{HERE.parent}/mods"])
-    ap.add_argument("--cases", default=",".join(CASES)); ap.add_argument("--windows", default=",".join(WINDOWS))
+    ap.add_argument("--cases", default=",".join(IDLE)); ap.add_argument("--windows", default=",".join(WINDOWS))
     ap.add_argument("--secs", type=float, default=6); ap.add_argument("--samples", type=int, default=2)
     ap.add_argument("--settle", type=float, default=12, help="the caret blinks for 10 s after a focus; 60 to see watches of chats on another machine renewed, each lasts 50 s")
     ap.add_argument("--perf", action="store_true", help="also a perf profile per case, into the run's folder")
