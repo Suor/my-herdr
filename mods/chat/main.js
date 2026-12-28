@@ -737,7 +737,7 @@ export default class Chat extends View {
       // A known command typed out to its space becomes a chip, as a completed one does.
       const cursor = this.input.selected_range().end, word = this.slashWord(cursor);
       const typed = this.slashWord(cursor - 1, true) ?? this.slashWord(this.input.value().search(/\s/), true);
-      if (word || typed) this.loadCommands(cx);
+      if (word || typed) this.loadCommands();
       if (typed && this.commands().some((c) => c.name === typed.name || c.aliases?.includes(typed.name))) this.chipCommand(typed, typed.name);
       // The suggestions follow every key while a command is typed, and go with it.
       if (word || this.slashShown) { this.slashShown = Boolean(word); cx.notify(); }
@@ -864,7 +864,7 @@ export default class Chat extends View {
         // A dialog takes the keyboard while the input is hidden; its end, or its "Type something" option, gives it back.
         const mine = focused()?.pane === pane;
         this.ask = ask; cx.notify();
-        if (ask?.cut) this.findCall(ask.body, cx);
+        if (ask?.cut) this.findCall(ask.body);
         if (this.typing()) { if (mine) this.input.focus(); }
         else if (ask && mine) this.askFocus.focus();
         if (!ask && this.askFocus.is_focused()) this.input.focus();
@@ -1823,14 +1823,17 @@ export default class Chat extends View {
     run("terminal.send_key", { terminal, keys: "enter" });
   }
 
+  // What comes after an await has no `cx` to draw by: the next tick does.
+  drawSoon() { this.redraw.add(null); this.dirty = Math.max(this.dirty ?? 0, 1); }
+
   // The top of a long command is out of the terminal, and what it is for with it: the transcript has it all.
-  async findCall(body, cx) {
+  async findCall(body) {
     const end = body.slice(body.lastIndexOf("\n") + 1).trim(), s = this.session;
     if (!s?.path || this.call?.end === end) return;
     this.call = { end };
     const r = await transcript(s.machine, ["calls", s.path, "0"]).catch(() => null);
     const found = r?.code === 0 && JSON.parse(r.stdout).findLast((c) => c.command.trimEnd().endsWith(end));
-    if (found && this.call?.end === end) { this.call = { ...found, end }; cx.notify(); }
+    if (found && this.call?.end === end) { this.call = { ...found, end }; this.drawSoon(); }
   }
 
   askCard(t) {
@@ -2384,13 +2387,13 @@ export default class Chat extends View {
   // The agent's commands in this session's folder: as last listed there, until it lists them again.
   commands() { return (this.cmds ??= new Map()).get(this.cmdKey()) ?? SLASH.claude.terminal; }
 
-  loadCommands(cx) {
+  loadCommands() {
     const key = this.cmdKey(), s = this.session, src = SLASH.claude, file = `${CACHE}/commands-${hash(key)}.json`;
     if ((this.cmds ??= new Map()).has(key)) return;
     const set = (list) => {
       const names = new Set(list.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
       this.cmds.set(key, [...list, ...src.terminal.filter((c) => !names.has(c.name))]);
-      cx.notify();
+      this.drawSoon();
     };
     this.cmds.set(key, src.terminal);
     let fresh = false;

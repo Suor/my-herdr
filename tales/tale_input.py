@@ -1,4 +1,6 @@
 """The input: ../FEATURES.md 24, 25, 28, 41."""
+import json
+
 import pytest
 
 from conftest import ink
@@ -192,6 +194,16 @@ def test_slash_suggestions_narrow_as_typed(chat):
     c.type("ompa")
     c.wait(300)
     assert len(ink(c.shot(), (0, 0, 700, 430))) < wide
+
+
+def test_the_agents_commands_are_kept_for_the_next_time(chat):
+    c = chat(session(user("hi"), say("hello"), done()), pane="p1", terminal="t1")
+    c.type("/re")
+    kept = lambda: [json.loads(f.read_text() or "[]") for f in (c.home / "cache/chat").glob("commands-*.json")]
+    for _ in range(40):
+        if any(kept()): break
+        c.wait(50)
+    assert [[k["name"] for k in list] for list in kept()] == [["compact", "clear", "rename", "code-review"]]
 
 
 def test_slash_suggestions_float_over_the_chat(chat):
