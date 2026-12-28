@@ -18,10 +18,10 @@ def sessions(harness, tmp_path, monkeypatch):
     (home / ".claude/sessions").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
 
-    def write(id, title, *said, cwd="/work/proj", entrypoint="cli"):
+    def write(id, title, *said, cwd="/work/proj", entrypoint="cli", prompt=""):
         f = home / ".claude/projects/x" / f"{id}.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
-        lines = [{"type": "user", "entrypoint": entrypoint, "cwd": cwd, "message": {"content": s}} for s in said] + [{"type": "ai-title", "aiTitle": title}]
+        lines = [{"type": "user", "entrypoint": entrypoint, "cwd": cwd, "message": {"content": s}} for s in said] + [{"type": "ai-title", "aiTitle": title}, {"type": "last-prompt", "lastPrompt": prompt}]
         f.write_text("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in lines))
 
     def run(id, terminal):
@@ -95,3 +95,34 @@ def test_runs_by_programs_are_not_listed(sessions):
     c = sessions()
     c.type("parser"); c.wait(1000); c.keys("enter")
     assert c.ran == []
+
+
+def test_a_title_goes_before_a_later_message(sessions):
+    sessions.write("aa", "Paint the fence", "please")
+    os.utime(os.path.expanduser("~/.claude/projects/x/aa.jsonl"), (1e9, 1e9))
+    sessions.write("bb", "Garden", "please", prompt="then the fence")
+    c = sessions()
+    c.type("fence"); c.keys("enter")
+    assert c.ran[-1][1]["argv"] == ["claude", "--resume", "aa"]
+
+
+def test_an_open_session_goes_before_a_closed_one_with_a_better_match(sessions):
+    sessions.write("aa", "Fix the parser", "paint the fence")
+    sessions.run("aa", "t7")
+    sessions.write("cc", "Letters", "the fence again")
+    os.utime(os.path.expanduser("~/.claude/projects/x/cc.jsonl"), (1e9, 1e9))
+    sessions.write("bb", "The fence", "please")
+    c = sessions(AGENT)
+    c.type("fence"); c.wait(1500)
+    # Found later, it comes above the row Enter goes to, which stays the same.
+    c.keys("up"); c.keys("enter")
+    assert c.ran[-1] == ["agent.focus", {"terminal": "t7"}]
+
+
+def test_enter_goes_to_the_row_seen_first_whatever_is_found_later(sessions):
+    sessions.write("aa", "Fix the parser", "paint the fence")
+    sessions.run("aa", "t7")
+    sessions.write("bb", "The fence", "please")
+    c = sessions(AGENT)
+    c.type("fence"); c.wait(1500); c.keys("enter")
+    assert c.ran[-1][1]["argv"] == ["claude", "--resume", "bb"]

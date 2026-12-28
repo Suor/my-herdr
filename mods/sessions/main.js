@@ -6,6 +6,7 @@ import { agents, spaces, machines, exec, run, notify, theme, props, closeOverlay
 
 const SHOWN = 100;
 const WARN = "#e3814f";
+const GROUPS = ["Open", "Closed", "Open outside Herdr"];
 // {machine: {sessions, running}}, kept between openings: shown at once, then read anew.
 const known = new Map();
 const key = (machine, id) => `${machine ?? ""}/${id}`;
@@ -53,13 +54,18 @@ export default class Sessions extends View {
     const asked = ++this.asked;
     if (this.text.length > 2) cx.timer.after(250, (cx) => {
       if (asked !== this.asked) return;
-      for (const m of known.keys()) this.ask(cx, m, this.text, (got) => { if (asked === this.asked) for (const s of got) this.said.set(key(m, s.id), s.said); });
+      for (const m of known.keys()) this.ask(cx, m, this.text, (got) => {
+        if (asked !== this.asked) return;
+        // Those found join their groups: the row Enter goes to stays the one it was.
+        this.at ??= this.rows()[0]?.key ?? null;
+        for (const s of got) this.said.set(key(m, s.id), s.said);
+      });
       cx.notify();
     });
     cx.notify();
   }
 
-  // Open ones first, the last active on top, then those closed, then those where it was only said.
+  // By group, then by where it was found: the title and the place, the last message, what was said. The last active on top.
   rows() {
     const words = this.text.toLowerCase().split(" ").filter(Boolean);
     const fits = (...of) => { const s = of.join(" ").toLowerCase(); return words.every((w) => s.includes(w)); };
@@ -67,29 +73,28 @@ export default class Sessions extends View {
     for (const [machine, { sessions, running }] of known) for (const s of sessions) {
       const t = running[s.id], k = key(machine, s.id);
       if (t) byTerminal.set(machine ? `${machine}/${t}` : t, { ...s, key: k });
-      else closed.push({ ...s, key: k, machine, elsewhere: t === null, name: s.title || one(s.prompt), at: s.at });
+      else closed.push({ ...s, key: k, machine, group: t === null ? 2 : 1, name: s.title || one(s.prompt), at: s.at });
     }
     const open = agents().map((a) => {
       const s = byTerminal.get(a.address), space = spaces().find((w) => w.id === a.space);
       const live = clean(a.title);
-      return { key: s?.key ?? a.address, agent: a, machine: space?.machine ?? null, cwd: s?.cwd ?? space?.folder ?? "", at: s?.at ?? a.since, prompt: s?.prompt ?? "",
+      return { key: s?.key ?? a.address, group: 0, agent: a, machine: space?.machine ?? null, cwd: s?.cwd ?? space?.folder ?? "", at: s?.at ?? a.since, prompt: s?.prompt ?? "",
         name: s?.title || (live && live !== a.program?.name ? live : "") || a.pane_name || a.tab_name, space: a.space_name };
-    }).sort((a, b) => b.agent.seq - a.agent.seq);
-    const all = [...open, ...closed.sort((a, b) => b.at - a.at)];
-    const found = all.flatMap((r) => {
+    });
+    const all = [...open, ...closed].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+    const found = all.map((r) => {
       const seen = [r.name, base(r.cwd), r.space ?? "", r.agent?.program?.name ?? "", r.machine ?? ""];
       // Found by the last message only, it tells so.
-      return fits(...seen) ? [r] : fits(...seen, r.prompt) ? [{ ...r, said: one(r.prompt) }] : [];
-    });
-    const has = new Set(found.map((r) => r.key));
-    return [...found, ...all.filter((r) => !has.has(r.key) && this.said.has(r.key)).map((r) => ({ ...r, said: this.said.get(r.key) }))].slice(0, SHOWN);
+      return fits(...seen) ? { ...r, rank: 0 } : fits(...seen, r.prompt) ? { ...r, rank: 1, said: one(r.prompt) } : { ...r, rank: 2, said: this.said.get(r.key) };
+    }).filter((r) => r.rank < 2 || r.said);
+    return GROUPS.flatMap((_name, g) => found.filter((r) => r.group === g).sort((a, b) => a.rank - b.rank).slice(0, SHOWN));
   }
 
   close() { closeOverlay(props().overlay); }
 
   go(r) {
     if (!r) return;
-    if (r.elsewhere) return void notify({ title: "This session is open outside Herdr", body: r.name, timeout: 4000 });
+    if (r.group === 2) return void notify({ title: "This session is open outside Herdr", body: r.name, timeout: 4000 });
     this.close();
     if (r.agent) return void run("agent.focus", { terminal: r.agent.address });
     const argv = ["claude", "--resume", r.id];
@@ -99,8 +104,12 @@ export default class Sessions extends View {
     else run("space.new", { machine: r.machine ?? "", folder: r.cwd, argv });
   }
 
+  head(t, group, k) {
+    return div().flex_none().px(10).pt(k ? 14 : 4).pb(4).text_size(12).font_semibold().text_color(group ? t.dim : t.accent).child(GROUPS[group]);
+  }
+
   row(t, r, on) {
-    const st = r.agent?.status, place = [base(r.cwd), r.machine, r.elsewhere ? "outside Herdr" : ""].filter(Boolean).join(" · ");
+    const st = r.agent?.status, place = [base(r.cwd), r.machine].filter(Boolean).join(" · ");
     return v_flex().id(`s-${r.key}`).flex_none().w_full().px(10).py(7).gap(3).rounded(7).cursor_pointer()
       .when(on, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click(() => this.go(r))
       .child(h_flex().w_full().gap(10).items_center()
@@ -114,9 +123,11 @@ export default class Sessions extends View {
   }
 
   render() {
-    const t = theme(), rows = this.rows();
+    const t = theme(), rows = this.rows(), first = (k) => rows[k].group !== rows[k - 1]?.group;
+    // Where a row stands among the list's children, its group's name before it.
+    const child = (i) => i + rows.slice(0, i + 1).filter((_r, k) => first(k)).length;
     let i = Math.max(0, rows.findIndex((r) => r.key === this.at));
-    const move = (by, cx) => { if (!rows.length) return; i = (i + by + rows.length) % rows.length; this.at = rows[i].key; this.scroll.scroll_to_item(i); cx.notify(); };
+    const move = (by, cx) => { if (!rows.length) return; i = (i + by + rows.length) % rows.length; this.at = rows[i].key; this.scroll.scroll_to_item(i ? child(i) : 0); cx.notify(); };
     const off = [...this.off].map((m) => m ?? "this computer");
     return v_flex().id("sessions").track_focus(this.handle).size_full().min_h(0).p(12).gap(8).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
@@ -132,7 +143,8 @@ export default class Sessions extends View {
         .when(this.waits > 0, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.dim).spin(900))))
       .when(off.length > 0, (el) => el.child(div().flex_none().px(10).text_color(WARN).child(`⚠ No sessions from ${off.join(", ")}`)))
       .child(rows.length
-        ? v_flex().id("list").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll).children(rows.map((r, k) => this.row(t, r, k === i)))
+        ? v_flex().id("list").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
+          .children(rows.flatMap((r, k) => [...(first(k) ? [this.head(t, r.group, k)] : []), this.row(t, r, k === i)]))
         : div().flex_1().px(10).py(7).text_color(t.dim).child(this.waits ? "Looking…" : "Nothing found"));
   }
 }
