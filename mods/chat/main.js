@@ -936,10 +936,10 @@ export default class Chat extends View {
     const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = panesNow().find((p) => p.pane === props()?.pane);
     const view = { y, h, c, w, rows, first: this.first, until: this.until, pinned: this.pinned, minH: this.minH, stick: this.stick, cap: this.cap, mine: this.mine, unseen: this.unseen,
       shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: settings().zoom, moving: Boolean(this.restore || this.toOwn != null && this.frames === this.brought?.frame || this.target || this.lift || !this.settled()) };
-    const key = JSON.stringify(view);
+    const [row, share] = this.scroll.place?.()?.[1] ?? [], key = JSON.stringify([view, row, share]);
     if (key === this.logged.key) return;
     this.logged.key = key;
-    const [row, share] = this.scroll.place?.()?.[1] ?? [], i = this.drawn()[row], sums = this.heights();
+    const i = this.drawn()[row], sums = this.heights();
     this.log("view", { ...view, row: i, share, at: sums[i] + share * (sums[i + 1] - sums[i]), own: this.rows.findLastIndex((r) => r.kind === "user") });
   }
 
@@ -1022,9 +1022,10 @@ export default class Chat extends View {
   // Nothing moved since the last look, nor is about to: this is all a chat being read costs between the ticks above.
   still() {
     const s = this.scroll, v = s.viewport_size(), at = `${s.offset().y} ${v.width} ${v.height} ${s.content_size().height} ${this.frames} ${this.rows.length}`;
-    const same = at === this.looked;
+    // Looked at once more after a scroll: the place is told only by the next layout.
+    this.looks = at === this.looked ? this.looks + 1 : 0;
     this.looked = at;
-    return same && this.goal == null && this.toOwn == null && !this.slid && !this.drag && !this.lift && !this.restore && !this.target && !this.sizes && !(Date.now() - this.reflow?.at < 1000);
+    return this.looks > 1 && this.goal == null && this.toOwn == null && !this.slid && !this.drag && !this.lift && !this.restore && !this.target && !this.sizes && !(Date.now() - this.reflow?.at < 1000);
   }
 
   shown() {
