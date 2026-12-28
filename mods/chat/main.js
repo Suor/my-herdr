@@ -163,6 +163,8 @@ function editHead({ file, hunks, content, shell }, cwd) {
 // How each kind of diff shows: "diff", "head" (its header line, opened by a click) or "hide". Kept by Herdr for every chat.
 const DIFFS = "chat.diffs", SHOW = { edit: "diff", write: "diff", shell: "diff", outside: "diff", read: "diff" }, STRICT = ["diff", "head", "hide"];
 const KINDS = [["edit", "Claude's edits"], ["write", "New files"], ["shell", "By commands"], ["outside", "Outside the project"]];
+// The height of the line with the message answered.
+const ASKED = 31;
 const LOOKS = [["diff", "Diff"], ["head", "Header"], ["hide", "Hide"]];
 const SETTINGS = [["Images in the chat", [["read", "Read, not mentioned"]], [["diff", "Show"], ["hide", "Hide"]]], ["Diffs in the chat", KINDS, LOOKS]];
 const diffsShown = () => ({ ...SHOW, ...herdr.shared(DIFFS) });
@@ -1155,7 +1157,7 @@ export default class Chat extends View {
   page(dir, cx) {
     if (dir !== Infinity && this.scroll.glide) return this.glide(dir, cx);
     if (this.stick && this.toOwn != null && this.scroll.go_to_place) return this.pageToOwn(cx);
-    this.heads(dir < 0, cx);
+    this.heads(dir < 0);
     if (dir === Infinity && this.until != null) { this.cap = null; this.unseen = false; this.stick = true; this.syncViews(cx); return cx.notify(); }
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     let y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
@@ -1191,7 +1193,7 @@ export default class Chat extends View {
   }
 
   glide(dir, cx) {
-    this.heads(dir < 0, cx);
+    this.heads(dir < 0);
     const v = this.scroll.viewport_size().height;
     if (this.stick && (dir > 0 || this.scroll.content_size().height <= v)) return;
     this.stick = false; this.cap = null;
@@ -1259,8 +1261,9 @@ export default class Chat extends View {
     // Drawing far rows takes longer than a frame: the thumb would fall behind the mouse, so they wait for it to pause.
     const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
+    this.moveAsked(cx);
     const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if (this.asked() !== this.askedAt) cx.notify(this.over); if ((this.unseen || this.until != null) && this.below() !== this.nexts) cx.notify(); }
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if ((this.unseen || this.until != null) && this.below() !== this.nexts) cx.notify(); }
   }
 
   grip() {
@@ -1273,7 +1276,7 @@ export default class Chat extends View {
   drawBar() {
     const at = this.grip(), t = theme();
     if (!at) return div();
-    const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share, cx); this.drag.at = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
+    const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share); this.drag.at = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
     // The mouse is in the window's pixels, the bar in zoomed ones.
     const down = (e) => e.local_position.y * at.h / e.bounds.height;
     return div().id("bar").absolute().top(0).right(0).w(14).h(at.h).cursor_default()
@@ -1292,10 +1295,22 @@ export default class Chat extends View {
   }
 
   // The message answered is looked for going up, and only in the way going down.
-  heads(up, cx) { if (this.up !== up) { this.up = up; cx.notify(this.over); } }
+  heads(up) { this.up = up; }
+
+  // As if it stood right above the view: it comes in and goes out by as much as is scrolled.
+  moveAsked(cx) {
+    const was = this.askedOf, now = this.askedOf = { y: this.scroll.offset().y, c: this.scroll.content_size().height, first: this.first };
+    const same = was?.c === now.c && was.first === now.first;
+    if (same && was.y === now.y) return;
+    // Rows drawn or grown move the pixels, not the reading.
+    const by = same ? was.y - now.y : 0, i = this.asked();
+    const out = i == null ? 0 : Math.max(0, Math.min(ASKED, (this.askedOut ?? 0) + (by < 0 || this.up ? by : 0)));
+    if (out === (this.askedOut ?? 0) && (!out || i === this.askedAt)) return;
+    this.askedOut = out; this.askedAt = out ? i : null;
+    cx.notify(this.over);
+  }
 
   asked() {
-    if (!this.up) return null;
     const top = this.drawn()[this.scroll.place?.()?.[1]?.[0]];
     if (top == null || this.rows[top].kind === "user") return null;
     const i = this.rows.slice(0, top).findLastIndex((r) => r.kind === "user");
@@ -1303,12 +1318,12 @@ export default class Chat extends View {
   }
 
   drawAsked() {
-    const i = this.askedAt = this.asked(), t = theme();
-    if (i == null) return div();
+    const i = this.askedAt, t = theme();
+    if (i == null || !this.rows[i]) return div();
     // Over the rows: they stay where they are.
-    return div().absolute().top(0).left(0).right(0).flex().justify_center().bg(t.background)
-      .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().px(12).py(5).rounded_b(10).bg(t.accent + "1f").text_size(13).truncate().cursor_pointer()
-        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx))));
+    return div().absolute().top(0).left(0).right(0).h(this.askedOut).overflow_hidden().child(div().absolute().bottom(0).left(0).right(0).h(ASKED).flex().justify_center().bg(t.background)
+      .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().h(ASKED).px(12).py(5).rounded_b(10).bg(t.accent + "1f").text_size(13).truncate().cursor_pointer()
+        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx)))));
   }
 
   goToRow(i, cx) {
@@ -2176,7 +2191,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) this.heads(e.delta.y > 0, cx); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) this.heads(e.delta.y > 0); if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows

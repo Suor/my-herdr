@@ -131,6 +131,24 @@ def test_going_up_the_message_answered_shows_at_the_top_in_one_line(chat):
     assert (p["asked"], p["first"] + p["place"][1][0]) == (None, 4)
 
 
+def test_the_message_answered_comes_in_and_goes_out_as_far_as_is_scrolled(chat):
+    c = chat(session(user("a question"), say("\n\n".join(f"part {i}" for i in range(80))), done()))
+    c.wait(500)
+
+    def out():
+        """How much of the line is seen, in unzoomed pixels: right of its text and that of the answer."""
+        img = c.shot()
+        x = round(350 * c.zoom) * 2
+        run = [y for y in range(0, 100) if img.getpixel((x, y)) != (255, 255, 255)]
+        return round(len(run) / 2 / c.zoom)
+    seen = [out()]
+    for by in (12, 8, 40, -10, -10, -40, 5):
+        c.wheel(300, 300, by * c.zoom)
+        c.wait(100)
+        seen.append(out())
+    assert seen == [pytest.approx(v, abs=1) for v in (0, 12, 20, 31, 21, 11, 0, 5)]
+
+
 def test_after_a_message_of_ones_own_the_answer_is_followed_until_the_message_is_at_the_top(chat):
     c = chat(session(long(), done()))
     c.wait(500)
