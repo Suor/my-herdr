@@ -37,6 +37,21 @@ def height(chat, text):
     return live(chat, user(text), say("filler\n\n" * 40)).probe()["scroll"]["c"]
 
 
+def opened_by_link(c):
+    """What a click on the only link runs."""
+    opened = c.dir / "opened"
+    for name in ("subl", "notify-send", "xclip", "xsel", "ssh"):
+        (c.dir / "bin" / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {opened}\n')
+        (c.dir / "bin" / name).chmod(0o755)
+    img = c.shot().convert("RGB")
+    blue = [(x // 2, y // 2) for y in range(0, 200, 2) for x in range(0, img.width, 2) if (lambda p: p[2] > 170 and p[0] < 90)(img.getpixel((x, y)))]
+    c.click(*blue[len(blue) // 2])
+    for _ in range(100):
+        if opened.exists(): break
+        c.wait(50)
+    return opened.read_text()
+
+
 def pasted(c): return [a["text"] for name, a in c.ran if name == "terminal.paste"]
 
 
@@ -148,6 +163,14 @@ def test_not_every_slash_is_a_file(chat, text):
     assert height(chat, text) == height(chat, text.replace("/", "|"))
 
 
+@pytest.mark.parametrize("said, folder", [("See `{}`.", "the_(first)"), ("See {}.", "_gen_/_x_"), ("See ({})", "_gen_"), ("**{}**", "gen")])
+def test_an_address_of_a_file_opens(chat, tmp_path, said, folder):
+    far = tmp_path / folder / "rosetta_ru.nut"
+    far.parent.mkdir(parents=True)
+    far.write_text("x <- 1\n")
+    assert opened_by_link(chat(session(say(said.format(f"file://{far}")), done()))) == f"subl {far}\n"
+
+
 @pytest.mark.parametrize("name", ["bard/bard/rosetta_ru.nut", "bard/~bard/rosetta_ru.nut", "~bard/rosetta_ru.nut"])
 def test_a_path_from_a_folder_below_the_chats_opens(chat, tmp_path, name):
     # Whatever pane is focused in Herdr, the chat's own folder is searched.
@@ -155,17 +178,7 @@ def test_a_path_from_a_folder_below_the_chats_opens(chat, tmp_path, name):
     far.parent.mkdir(parents=True)
     far.write_text("x <- 1\n")
     c = chat(session(say(f"See `{name}`"), done()), cwd=str(tmp_path / "proj"))
-    opened = c.dir / "opened"
-    for name in ("subl", "notify-send", "xclip", "xsel", "ssh"):
-        (c.dir / "bin" / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {opened}\n')
-        (c.dir / "bin" / name).chmod(0o755)
-    img = c.shot().convert("RGB")
-    blue = [(x // 2, y // 2) for y in range(0, 200, 2) for x in range(0, img.width, 2) if (lambda p: p[2] > 170 and p[0] < 90)(img.getpixel((x, y)))]
-    c.click(*blue[len(blue) // 2])
-    for _ in range(100):
-        if opened.exists(): break
-        c.wait(50)
-    assert opened.read_text() == f"subl {far}\n"
+    assert opened_by_link(c) == f"subl {far}\n"
 
 
 def test_an_image_still_loading_when_the_chat_is_shown_anew_loads(chat, tmp_path):

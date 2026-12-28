@@ -20,7 +20,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 
 ## Showing the session (`mods/chat`)
 
-7. Claude's session as it is, with a normal font: markdown rendered, links work, file references open the file in
+7. Claude's session as it is, with a normal font: markdown rendered, links work, file references and `file://` addresses open the file in
    the editor (`path:line` spans, relative links, `.nut` and other files included); a bare name or a path from some
    folder of the project is found as smart-open finds it, through the project's Sublime folders. Sound, video, pdf and
    other files that are no text open in their default app. A path may have `~` anywhere in it. **[t]**

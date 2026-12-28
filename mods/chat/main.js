@@ -409,6 +409,9 @@ const FOUND = { text: ["#ffd54a80", "#ff8c1acc"], code: ["#7a6200", "#c25700"] }
 function linkFiles(md, cwd) {
   const parts = md.split(/(```[\s\S]*?```)/);
   return parts.map((part, i) => i % 2 ? part : part
+    // Markdown itself makes links only of web addresses.
+    .replace(/`[^`\n]+`|(?<=^|[\s*]|(?<!\])\()file:\/\/\/[^\s<>`)]*[^\s<>`).,;:!?*](?![^[\]\n]*\]\()/gm, (m) => m[0] === "`" ? m : `[${m.replace(/[_*~]/g, "\\$&")}](${m})`)
+    .replace(/(?<!\[)`((?:https?|file):\/\/[^\s`]+)`(?!\])/g, (_m, u) => `[\`${u}\`](${u.replace(/\(/g, "%28").replace(/\)/g, "%29")})`)
     .replace(/(?<!\[)`([^`\n]+)`(?!\])/g, (m, p) => PATHLIKE.test(p) && p.includes("/") || /\.\w+:\d+$/.test(p) ? `[\`${p}\`](file://${encodeURI(absPath(p, cwd))})` : m)
     .replace(/\]\((?!https?:|mailto:|file:|#)([^)\s]+)\)/g, (_m, p) => `](file://${encodeURI(absPath(p.replace(/^<|>$/g, ""), cwd))})`)
   ).join("");
