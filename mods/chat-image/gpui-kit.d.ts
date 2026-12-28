@@ -22672,9 +22672,11 @@ declare module "herdr" {
    *  from and count are nonnegative whole numbers. Row numbers match TerminalCell.
    *  total includes the active screen. wrapped means the row wraps onto the next.
    *  Empty cells have text ""; wide graphemes occupy two columns. Wide-character spacer
-   *  cells are omitted. Reads do not subscribe to output. */
+   *  cells are omitted. Reads do not subscribe to output. version is the same while nothing came
+   *  into the terminal: read with count 0 to tell whether the rows need reading again. */
   export function terminalRows(terminal: string, from: number, count: number): {
     total: number;
+    version: number;
     rows: { cells: { text: string; wide: boolean; faint: boolean }[]; wrapped: boolean }[];
   } | null;
 
