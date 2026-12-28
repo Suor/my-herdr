@@ -51,7 +51,11 @@ def test_tabs_shrink_to_fit_before_the_row_scrolls(tabs, zoom):
     assert seen(tabs(8, width=round(900 * zoom), zoom=zoom), round(900 * zoom)) == [f"t{i}" for i in range(8)]
 
 
-def test_tabs_too_many_even_for_a_few_letters_scroll(tabs):
+def test_thirteen_tabs_fit_a_laptops_window(tabs):
+    assert seen(tabs(13, active=12, width=1230), 1230) == [f"t{i}" for i in range(13)]
+
+
+def test_tabs_too_many_even_for_a_letter_scroll(tabs):
     assert 6 < len(seen(tabs(40))) < 16
 
 
