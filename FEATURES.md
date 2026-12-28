@@ -43,7 +43,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; an image a tool read shows under it at once, as in
     Claude, and goes from there when an answer names its file (12), once out of sight, so nothing read moves. **[t]**
 12. Images in Claude's answer show after the paragraph naming them, a file read several times as last read, small and in one row of same-height thumbnails
-    (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw.
+    (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw. None is
+    stretched over 100%, as in the viewer; the others in the row keep their size.
 13. A click on an image opens it in the viewer (below); closing it leaves the chat where it was.
 14. `!cmd` shows as the person's message and its output as a block, syntax-colored when the command tells the
     format (`cat Makefile`, a `#!` line, `git diff`).

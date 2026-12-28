@@ -1849,18 +1849,24 @@ export default class Chat extends View {
     const ratio = (a) => a ? a.w / a.h : 4 / 3, avg = assets.reduce((s, a) => s + ratio(a), 0) / assets.length, rows = [];
     for (let i = 0; i < assets.length; i += 3) rows.push(assets.slice(i, i + 3));
     const sum = (row) => row.reduce((s, a) => s + ratio(a), 0) + (3 - row.length) * avg, ROW = Math.max(3.5, ...rows.map(sum));
-    const slot = (grow) => div().flex_grow(grow).flex_basis(0);
+    // Shares of the whole, and margins for gaps: what an image kept at its own size leaves goes to no other.
+    const share = (el, grow, k) => el.flex_grow(grow / ROW).flex_basis(0).when(k < 3, (el) => el.mr(12)), slot = (grow) => [div(), grow];
     return v_flex().w_full().gap(12).py(8).children(rows.map((row, r) => {
-      const pics = row.map((a, k) => this.thumb(`${id}-${r * 3 + k}`, a, t, ratio(a)));
+      const pics = row.map((a, k) => [this.thumb(`${id}-${r * 3 + k}`, a, t, ratio(a)), ratio(a)]);
       const room = [...Array.from({ length: 3 - row.length }, () => slot(avg)), slot(ROW - sum(row))];
       // The person's images keep to the right, as their message does.
-      return h_flex().w_full().gap(12).children(images[0].row?.user ? [...room, ...pics] : [...pics, ...room]);
+      const mine = images[0].row?.user;
+      return h_flex().w_full().when(Boolean(mine), (el) => el.justify_end()).children((mine ? [...room, ...pics] : [...pics, ...room]).map(([el, grow], k) => share(el, grow, k)));
     }));
   }
 
-  // Its share of the row's width, and the height that keeps its shape: a padding is a share of the width.
+  // Page pixels in an image's one at 100%, as in the viewer: one of the screen's own. A drawing has none to keep.
+  own(a) { return /\.svg$/.test(a.path) ? Infinity : 1 / ((Number(settings().zoom) || 1) * (window.scale_factor?.() ?? 1)); }
+
+  // The height keeps its shape: a padding is a share of the width.
   thumb(id, a, t, ratio) {
-    return div().id(id).flex_grow(ratio).flex_basis(0).relative().child(div().w_full().pb(`${100 / ratio}%`))
+    const most = a ? a.w * this.own(a) : Infinity;
+    return div().id(id).when(Number.isFinite(most), (el) => el.max_w(most)).relative().child(div().w_full().pb(`${100 / ratio}%`))
       .child(a ? image(a.path).absolute().top(0).left(0).size_full()
         : div().absolute().top(0).left(0).size_full().text_color(t.dim).child(a === false ? "[image unavailable]" : "…"))
       .when(Boolean(a), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); }));
@@ -1870,7 +1876,7 @@ export default class Chat extends View {
   pic(id, a, t, height) {
     if (a === false) return div().text_color(t.dim).child("[image unavailable]");
     if (!a) return div().text_color(t.dim).when(Boolean(height), (el) => el.h(height)).child("…");
-    const k = height ? height / a.h : Math.min(1, 720 / a.w, 360 / a.h);
+    const k = height ? Math.min(height / a.h, this.own(a)) : Math.min(1, 720 / a.w, 360 / a.h);
     // No wider than its place, in its own shape: a padding is a share of the width.
     return div().id(id).relative().w(a.w * k).max_w_full().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); })
       .child(div().w_full().pb(`${100 * a.h / a.w}%`)).child(image(a.path).absolute().top(0).left(0).size_full());

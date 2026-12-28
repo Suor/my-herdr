@@ -19,7 +19,7 @@ def test_a_message_is_a_bubble_on_the_right_with_its_line_breaks(chat):
 @pytest.mark.parametrize("size", [(1000, 700), (520, 700)])
 def test_a_wide_image_fits_its_message(chat, tmp_path, size):
     f = tmp_path / "wide.png"
-    Image.new("RGB", (1000, 75), "#ff00ff").save(f)
+    Image.new("RGB", (4000, 300), "#ff00ff").save(f)
     c = chat(session(user_with_image("[Image #1] and words that take the whole width of the message, " * 3, f), done()), size=size)
     c.wait(1500)
     img = c.shot()
@@ -28,7 +28,7 @@ def test_a_wide_image_fits_its_message(chat, tmp_path, size):
     y = pic[3] * 2 + 2
     line = [x for x in range(img.width) if img.getpixel((x, y)) == img.getpixel((pic[0] * 2, y)) != img.getpixel((2, y))]
     assert abs((pic[0] - line[0] / 2) - (line[-1] / 2 - pic[2])) <= 3
-    assert abs((pic[2] - pic[0]) / (pic[3] - pic[1]) - 1000 / 75) < 0.5
+    assert abs((pic[2] - pic[0]) / (pic[3] - pic[1]) - 4000 / 300) < 0.5
 
 
 def test_a_quote_keeps_its_own_line(chat):
@@ -108,6 +108,29 @@ def test_an_image_the_answer_names_shows_there_only(chat):
     # The tool calls are one line again.
     lines = text_tops(img)
     assert [y < box[1] for y in lines] == [True, True]
+
+
+def test_a_small_image_is_not_stretched(chat):
+    c = chat(session(user("look"), read_image("/x/a.png", "#ff0000", (80, 60)), say("ok"), done()))
+    c.wait(1500)
+    [box] = spots(c.shot(), RED)
+    # A pixel of it is one of the screen's own, two to a window pixel here.
+    assert (box[2] - box[0], box[3] - box[1]) == (pytest.approx(40, abs=2), pytest.approx(30, abs=1))
+
+
+def test_a_small_image_leaves_the_others_as_they_were(chat, tmp_path):
+    def widths(last):
+        files = []
+        for k, (color, size) in enumerate([("#ff0000", (1600, 1200)), ("#0000ff", (1600, 1200)), ("#00ff00", last)]):
+            files.append(tmp_path / f"s{k}-{last[0]}.png")
+            Image.new("RGB", size, color).save(files[-1])
+        c = chat(session(say(" ".join(f"![]({f})" for f in files)), done()))
+        c.wait(1500)
+        img = c.shot()
+        return [spots(img, color)[0] for color in (RED, BLUE, (0, 255, 0))]
+    big, mixed = widths((1600, 1200)), widths((80, 60))
+    assert [(b[0], b[2]) for b in mixed[:2]] == [(b[0], b[2]) for b in big[:2]]
+    assert (mixed[2][0], mixed[2][2]) == (big[2][0], pytest.approx(big[2][0] + 40, abs=2))
 
 
 def test_an_image_read_again_shows_as_last_read_in_the_answer(chat):
