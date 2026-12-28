@@ -37,7 +37,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     like the input's token: a rounded pill, padded the same on all sides, never broken across lines.
     An image dropped from a file goes by its file name instead of "Image N", after a restart too.
 46. A file path in a message, dropped or typed, is a chip with the file name that opens the file, and the file shows
-    over the text: an image as its thumbnail, any other as a sheet with its extension. A message naming more than
+    over the text: an image as its thumbnail, any other as a sheet with its extension. An image too wide for the message is
+    shrunk to it, in its own shape. A message naming more than
     eight files is a pasted log and stays as it is, as do code and things like `/api/users`.
 11. Tool calls show as tool calls, one line: `⚙ Read, Grep ×2`; an image a tool read shows under it at once, as in
     Claude, and goes from there when an answer names its file (12), once out of sight, so nothing read moves. **[t]**

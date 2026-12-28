@@ -1870,9 +1870,10 @@ export default class Chat extends View {
   pic(id, a, t, height) {
     if (a === false) return div().text_color(t.dim).child("[image unavailable]");
     if (!a) return div().text_color(t.dim).when(Boolean(height), (el) => el.h(height)).child("…");
-    const k = height ? Math.min(height / a.h, 852 / a.w) : Math.min(1, 720 / a.w, 360 / a.h);
-    return div().id(id).flex_none().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); })
-      .child(image(a.path).w(a.w * k).h(a.h * k));
+    const k = height ? height / a.h : Math.min(1, 720 / a.w, 360 / a.h);
+    // No wider than its place, in its own shape: a padding is a share of the width.
+    return div().id(id).relative().w(a.w * k).max_w_full().cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openViewer(a); })
+      .child(div().w_full().pb(`${100 * a.h / a.w}%`)).child(image(a.path).absolute().top(0).left(0).size_full());
   }
 
   // A file over the text: its thumbnail, or a sheet with its extension; a click opens it.
@@ -1883,7 +1884,7 @@ export default class Chat extends View {
         .cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.openLink(`file://${encodeURI(absPath(file))}`); }).child(ext?.toUpperCase() ?? "file"), label, t);
   }
 
-  captioned(el, label, t) { return v_flex().gap(2).items_center().text_size(12).text_color(t.dim).child(el).child(short(label, 24)); }
+  captioned(el, label, t) { return v_flex().max_w_full().gap(2).items_center().text_size(12).text_color(t.dim).child(el).child(short(label, 24)); }
 
   // As the input showed it: the images and files over the text, each named in it by a chip.
   bubbleText(text, pics = []) {

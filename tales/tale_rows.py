@@ -1,4 +1,5 @@
 """Showing the session: ../FEATURES.md 8–16."""
+import pytest
 from PIL import Image
 
 from conftest import CODE_BOXES, boxes, count, ink
@@ -13,6 +14,21 @@ def test_a_message_is_a_bubble_on_the_right_with_its_line_breaks(chat):
     assert [l[0] > 350 for l in lines] == [True, True]
     c.click(lines[1][2] - 10, (lines[1][1] + lines[1][3]) // 2, clicks=2)
     assert c.clipboard == "line"
+
+
+@pytest.mark.parametrize("size", [(1000, 700), (520, 700)])
+def test_a_wide_image_fits_its_message(chat, tmp_path, size):
+    f = tmp_path / "wide.png"
+    Image.new("RGB", (1000, 75), "#ff00ff").save(f)
+    c = chat(session(user_with_image("[Image #1] and words that take the whole width of the message, " * 3, f), done()), size=size)
+    c.wait(1500)
+    img = c.shot()
+    [pic] = boxes(img, [(255, 0, 255)], share=0.05, tol=10)
+    # Along the line right under it, the bubble is seen from side to side.
+    y = pic[3] * 2 + 2
+    line = [x for x in range(img.width) if img.getpixel((x, y)) == img.getpixel((pic[0] * 2, y)) != img.getpixel((2, y))]
+    assert abs((pic[0] - line[0] / 2) - (line[-1] / 2 - pic[2])) <= 3
+    assert abs((pic[2] - pic[0]) / (pic[3] - pic[1]) - 1000 / 75) < 0.5
 
 
 def test_a_quote_keeps_its_own_line(chat):
