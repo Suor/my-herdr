@@ -35,6 +35,19 @@ def test_ctrl_c_with_nothing_selected_does_nothing(chat):
     assert (p["input"], c.clipboard) == ("kept", None)
 
 
+def test_a_message_sent_never_comes_back_as_a_draft(chat):
+    c = chat(TALK, pane="p1", terminal="t1")
+    seen = []
+    for text in ("once", "again", "more"):
+        c.type(text)
+        c.wait(400)
+        # Another copy the moment it is sent.
+        c.step("keys", "enter")
+        c.restart()
+        seen.append(c.probe()["input"])
+    assert seen == [""] * 3
+
+
 def test_the_draft_and_its_cursor_survive_a_restart(chat):
     c = chat(TALK, terminal="t1")
     c.type("my draft")

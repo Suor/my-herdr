@@ -1692,6 +1692,8 @@ export default class Chat extends View {
     if (content.tokens.length) this.drafts.set(text, { ...content, attached: this.attached });
     this.input.set_value("");
     this.attached = [];
+    // At once: a copy taking over now would bring the sent text back, to be sent twice.
+    this.saveDraft(t);
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.letGo(cx);
     this.pending.push(text);
