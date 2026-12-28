@@ -157,7 +157,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 ## Going to a session (`mods/sessions`)
 
 52. Ctrl+P lists Claude's sessions in groups, each with its name: Open, Closed, Open outside Herdr, the last used on top
-    of each, on this computer and on the connected ones. A match in the title or the folder goes before one in the last message. Typing finds them by title, last message, folder and machine, all words in any order.
+    of each, on this computer and on the connected ones. A match in the title or the folder goes before one in the last message. Typing finds them by title, the name given to the tab, last message, folder and machine, all words in any order.
 53. From three letters on it also finds what was said, by the person or Claude, not in a tool's output, and shows
     the words around. These come last in their groups, and Enter still goes to the row it would before.
 54. Enter or a click goes to an open one, and resumes a closed one in a new tab of its project's space, on its machine;

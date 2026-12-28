@@ -79,9 +79,11 @@ export default class Sessions extends View {
     }
     const open = agents().map((a) => {
       const s = byTerminal.get(a.address), space = spaces().find((w) => w.id === a.space);
-      const live = clean(a.title);
+      const live = clean(a.title), title = s?.title || (live && live !== a.program?.name ? live : "") || a.pane_name || "";
+      // The name a person gave the tab is what they look for.
+      const tab = space?.tabs.find((x) => x.id === a.tab), given = tab?.named && tab.name !== a.program?.name && !title.toLowerCase().includes(tab.name.toLowerCase()) ? tab.name : "";
       return { key: s?.key ?? a.address, group: 0, agent: a, machine: space?.machine ?? null, cwd: s?.cwd ?? space?.folder ?? "", at: s?.at ?? a.since, prompt: s?.prompt ?? "",
-        name: s?.title || (live && live !== a.program?.name ? live : "") || a.pane_name || a.tab_name, space: a.space_name };
+        name: [given, title].filter(Boolean).join(" · ") || a.tab_name, space: a.space_name };
     });
     const all = [...open, ...closed].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
     const found = all.map((r) => {

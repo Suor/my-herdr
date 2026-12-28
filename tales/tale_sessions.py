@@ -53,6 +53,16 @@ def test_an_open_session_is_gone_to(sessions):
     assert c.ran == [["agent.focus", {"terminal": "t7"}]]
 
 
+def test_an_open_session_is_found_by_the_name_given_to_its_tab(sessions):
+    sessions.write("aa", "Fix the parser", "please")
+    sessions.run("aa", "t7")
+    c = sessions(AGENT)
+    c.step("state", "spaces", [{**SPACE, "tabs": [{"id": "a", "index": 1, "name": "dispatcher", "named": True}]}])
+    c.restart()
+    c.type("dispatch"); c.keys("enter")
+    assert c.ran[-1:] == [["agent.focus", {"terminal": "t7"}]]
+
+
 def test_a_closed_session_is_resumed_by_its_project(sessions):
     sessions.write("aa", "Fix the parser", "please")
     sessions.write("bb", "Draw a map", "please", cwd="/work/proj/maps")
