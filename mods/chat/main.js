@@ -1627,7 +1627,10 @@ export default class Chat extends View {
   end() { return Math.min(this.until ?? Infinity, this.rows.length); }
 
   // An edit opened by a click weighs as it was folded: opening one never drops rows above it.
-  weight(row) { return ({ diff: 1 + (row.size ?? 0), head: 1, hide: 0 })[row.open ? "head" : this.look(row)]; }
+  weight(row) {
+    const look = row.open ? "head" : this.look(row);
+    return look === "diff" ? 1 + (row.size ?? 0) : look === "head" ? 1 : 0;
+  }
 
   // The row so much weight above `i`.
   rowAbove(i, more) {
