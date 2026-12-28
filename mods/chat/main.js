@@ -870,7 +870,10 @@ export default class Chat extends View {
       // Not before the view is there, however long a frame takes: with nothing to scroll to, it goes to the top.
       this.arrived();
       if (this.target && Date.now() - this.target.at > (this.target.there ? 300 : 3000) && this.frames > this.target.frame + (this.target.there ? 0 : 5)) { this.target = null; cx.notify(); }
-      if (!this.restore && this.rows.length && this.shown() && this.settled()) {
+      // The same since the last look, the place is as told then.
+      const drawnAs = `${this.logged?.key} ${this.frames} ${this.toOwn} ${JSON.stringify(this.fresh)}`;
+      if (drawnAs !== this.viewOf && !this.restore && this.rows.length && this.shown() && this.settled()) {
+        this.viewOf = drawnAs;
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
