@@ -248,6 +248,27 @@ def test_a_message_there_as_the_chat_opens_is_followed_to_the_top_too(chat, befo
     assert (ends, ends[0], p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (sorted(ends, reverse=True), True, mine, True, True)
 
 
+@pytest.mark.parametrize("behind", [False, True])
+def test_an_answer_come_whole_with_the_end_of_its_turn_is_followed(chat, behind):
+    old = [r for i in range(20) for r in say(f"text {i} " * 60)] + done()
+    c = chat(session(old, user("my task"), tools("Bash"), say("on it")), pane="p1", terminal="t1")
+    c.step("state", "panes", [{"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    mine = c.probe()["rows"] - 3
+    if behind:
+        c.step("state", "focused", {"pane": "p2", "tab": "b"})
+        c.step("hide")
+    c.append(tools("Bash") + say("the answer " * 900) + done())
+    c.wait(700)
+    if behind:
+        c.step("state", "focused", {"pane": "p1", "tab": "a"})
+        c.step("show")
+    c.wait(700)
+    p = c.probe()
+    assert (p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (mine, True, True)
+
+
 @pytest.mark.parametrize("scale", [1, 1.2])
 def test_the_message_stops_at_the_top_in_a_long_session_too(chat, scale):
     # Each new row takes one off the top of those drawn.

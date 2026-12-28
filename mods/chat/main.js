@@ -1103,7 +1103,8 @@ export default class Chat extends View {
     } while (at < total);
     if (at === from) return;
     s.size = at;
-    const before = this.rows.length;
+    // The answer may come whole, with the end of its turn.
+    const before = this.rows.length, unanswered = this.unanswered();
     const back = [];
     for (const line of lines) if (line) try {
       const o = JSON.parse(line);
@@ -1114,7 +1115,7 @@ export default class Chat extends View {
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
     const own = this.rows.slice(before).some((r) => r.kind === "user");
-    const asked = before && !own && this.rows.length > before && this.cap == null && this.mine == null && this.follows() ? this.unanswered() : null;
+    const asked = before && !own && this.rows.length > before && this.cap == null && this.mine == null && this.follows() ? unanswered : null;
     // Never drawn since, it is still to go to the message.
     const going = this.toOwn != null && !this.scroll.viewport_size().height ? this.toOwn : null;
     this.toOwn = going ?? (asked != null && this.topAt() != null && this.topAt() <= asked + 0.01 ? asked : null);
