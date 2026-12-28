@@ -22361,6 +22361,8 @@ declare module "websocket" {
   export interface WebSocketConnectOptions {
     /** Additional protocol headers. Credential and WebSocket control headers are refused. */
     headers?: Readonly<Record<string, string>>;
+    /** Speaks over this program's stdin and stdout instead of TCP: a Unix socket's proxy, ssh. */
+    command?: readonly string[];
   }
   export interface WebSocketType {
     connect(url: string, options?: WebSocketConnectOptions): Promise<WebSocketSocket>;
