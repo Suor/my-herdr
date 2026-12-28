@@ -235,6 +235,20 @@ def test_an_answer_followed_is_followed_through_a_restart_not_on_screen(chat, si
     assert (seen, read(c)) == ([True], (mine, 0))
 
 
+def test_what_came_out_of_sight_is_still_to_be_read(chat):
+    c = chat(of_long_answers(40), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    before = read(c)
+    away(c)
+    c.append(say("a new answer " * 300) + done())
+    c.wait(1500)
+    back(c)
+    p = c.probe()
+    assert (read(c), p["unseen"], p["nexts"]) == (before, True, "1 reply")
+
+
 @pytest.mark.parametrize("new", [0, 40])
 def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
     c = chat(of_long_answers(), pane="p1")

@@ -827,7 +827,8 @@ export default class Chat extends View {
       if ((this.wheeled || Date.now() - this.glideAt < 700) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
-      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && v > 0 && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
+      // Out of sight nothing is: the end told is still the old one.
+      if (this.unseen && Date.now() - (this.readAt ?? 0) > 300 && !this.restore && !this.target && this.drawnAt >= (this.readAt ?? 0) && o + v >= c - 1) { this.unseen = false; this.fresh = null; cx.notify(); }
       this.lifted();
       if (this.stick && !this.restore && !this.lift && !this.atBottom()) this.page(Infinity, cx);
       const { pane, terminal } = props() ?? {};
@@ -2320,6 +2321,7 @@ export default class Chat extends View {
   render() {
     const t = theme();
     this.frames = (this.frames ?? 0) + 1;
+    this.drawnAt = Date.now();
     this.first = this.firstDrawn();
     const rows = this.rows.slice(this.first);
     const empty = !this.session ? "No terminal here"
