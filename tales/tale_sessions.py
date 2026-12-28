@@ -1,0 +1,97 @@
+"""The list of sessions, open and closed: `mods/sessions`."""
+import json
+import os
+import subprocess
+
+import pytest
+
+from conftest import MOD, Chat
+
+SPACE = {"id": "s1", "index": 1, "name": "proj", "named": True, "folder": "/work/proj", "machine": None, "branch": None, "active": True, "status": "idle", "tabs": []}
+AGENT = {"address": "t7", "pane": "p7", "space": "s1", "space_name": "proj", "tab": "a", "tab_index": 1, "tab_name": "1", "status": "idle", "since": 0, "app": "claude-code",
+         "program": {"name": "Claude Code", "key": "claude", "agent": True}, "title": "✳ Fix the parser", "pane_name": None, "seq": 1, "pinned": False, "focused": False}
+
+
+@pytest.fixture
+def sessions(harness, tmp_path, monkeypatch):
+    home, made = tmp_path / "person", []
+    (home / ".claude/sessions").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    def write(id, title, *said, cwd="/work/proj", entrypoint="cli"):
+        f = home / ".claude/projects/x" / f"{id}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        lines = [{"type": "user", "entrypoint": entrypoint, "cwd": cwd, "message": {"content": s}} for s in said] + [{"type": "ai-title", "aiTitle": title}]
+        f.write_text("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in lines))
+
+    def run(id, terminal):
+        p = subprocess.Popen(["sleep", "300"], env={**({"HC_TERMINAL_ID": terminal} if terminal else {}), "PATH": os.environ["PATH"]})
+        made.append(p.kill)
+        (home / f".claude/sessions/{p.pid}.json").write_text(json.dumps({"pid": p.pid, "sessionId": id}))
+
+    def open(*agents):
+        c = Chat(harness, tmp_path / "c", [], (760, 500), {"overlay": "o1"}, MOD.parent / "sessions")
+        made.append(c.close)
+        (c.home / "mods/sessions").symlink_to(MOD.parent / "sessions")
+        c.step("state", "machines", [{"name": None, "layout": "ready"}])
+        c.step("state", "spaces", [SPACE])
+        c.step("state", "agents", list(agents))
+        c.restart()
+        c.ran.clear()
+        return c
+    open.write, open.run = write, run
+    yield open
+    for end in made: end()
+
+
+def test_an_open_session_is_gone_to(sessions):
+    sessions.write("aa", "Fix the parser", "please")
+    sessions.run("aa", "t7")
+    c = sessions(AGENT)
+    c.type("parser"); c.keys("enter")
+    assert c.ran == [["agent.focus", {"terminal": "t7"}]]
+
+
+def test_a_closed_session_is_resumed_by_its_project(sessions):
+    sessions.write("aa", "Fix the parser", "please")
+    sessions.write("bb", "Draw a map", "please", cwd="/work/proj/maps")
+    c = sessions()
+    c.type("map"); c.keys("enter")
+    assert c.ran[-1] == ["tab.new", {"space": "s1", "folder": "/work/proj/maps", "argv": ["claude", "--resume", "bb"]}]
+
+
+def test_a_session_of_another_project_gets_a_space(sessions):
+    sessions.write("aa", "Write a letter", "please", cwd="/letters")
+    c = sessions()
+    c.type("letter"); c.keys("enter")
+    assert c.ran[-1] == ["space.new", {"machine": "", "folder": "/letters", "argv": ["claude", "--resume", "aa"]}]
+
+
+def test_a_session_is_found_by_what_was_said(sessions):
+    sessions.write("aa", "Fix the parser", "Paint the Fence", "thanks")
+    sessions.write("bb", "Draw a map", "please")
+    c = sessions()
+    c.type("the fence"); c.wait(1500); c.keys("enter")
+    assert c.ran[-1][1]["argv"] == ["claude", "--resume", "aa"]
+
+
+def test_nothing_is_gone_to_when_nothing_is_found(sessions):
+    sessions.write("aa", "Fix the parser", "please")
+    c = sessions()
+    c.type("fence"); c.wait(1500); c.keys("enter")
+    assert c.ran == []
+
+
+def test_a_session_open_in_another_terminal_is_not_started_twice(sessions):
+    sessions.write("aa", "Fix the parser", "please")
+    sessions.run("aa", None)
+    c = sessions()
+    c.type("parser"); c.keys("enter")
+    assert [name for name, _ in c.ran if name != "notify"] == []
+
+
+def test_runs_by_programs_are_not_listed(sessions):
+    sessions.write("aa", "Fix the parser", "please", entrypoint="sdk-cli")
+    c = sessions()
+    c.type("parser"); c.wait(1000); c.keys("enter")
+    assert c.ran == []

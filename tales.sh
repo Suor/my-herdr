@@ -12,5 +12,6 @@ rsync -a --delete "$mod/" "$(at $remote/mod/)"
 # A copy's own viewer beside it goes with it.
 viewer=$(dirname "$mod")/chat-image; [ -d "$viewer" ] || viewer=$here/mods/chat-image
 rsync -a --delete "$viewer/" "$(at $remote/viewer/)"
+rsync -a --delete "$here/mods/sessions/" "$(at $remote/sessions/)"
 rsync -a --delete --exclude __pycache__ "$here/tales/" "$(at $remote/tales/)"
 on "cd $remote/tales && TALES_MOD=\$HOME/$remote/mod TALES_VIEWER=\$HOME/$remote/viewer TALES_LOOK=\$HOME/$remote/look ../venv/bin/python -m pytest -n 8 --basetemp=\$HOME/$remote/tmp $(printf '%q ' "$@")"

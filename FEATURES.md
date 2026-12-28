@@ -147,3 +147,13 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     scale shows beside the count unless it is 100%. `1` is 100%, `0` goes back to how it opened. Right-click has a menu: Copy image (Ctrl+C; as PNG, whatever it is),
     Save as… (Ctrl+S), Copy path.  Left/Right step through all the chat's images (not only the last
     answer's), +/- and a pinch or Ctrl+scroll zoom around the pointer, which stays where it points.
+
+## Going to a session (`mods/sessions`)
+
+52. Ctrl+P lists Claude's sessions, the open ones first, then the closed, the last used on top: on this computer
+    and on the connected ones. Typing finds them by title, last message, folder and machine, all words in any order.
+53. From three letters on it also finds what was said, by the person or Claude, not in a tool's output, and shows
+    the words around. These come after the rest, so nothing moves under the selection.
+54. Enter or a click goes to an open one, and resumes a closed one in a new tab of its project's space, on its machine;
+    a project with no space gets one. One open outside Herdr is told to be so, never started twice.
+55. Runs by programs (`claude -p`) are not listed. The list is there at once, and a machine out of reach is named.
