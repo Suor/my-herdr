@@ -1648,6 +1648,8 @@ export default class Chat extends View {
   // The row of the message whose answer is followed; one still to land comes after all.
   followed() {
     if (!this.stick || this.cap == null && this.toOwn == null) return undefined;
+    // Scrolled past its top meanwhile, the reader is not taken back to it.
+    if (this.topAt() > this.toOwn + 0.01 && this.toOwn != null) return undefined;
     return this.toOwn ?? (this.pending.length ? this.rows.length : this.rows.findLastIndex((r) => r.kind === "user"));
   }
 

@@ -249,6 +249,28 @@ def test_what_came_out_of_sight_is_still_to_be_read(chat):
     assert (read(c), p["unseen"], p["nexts"]) == (before, True, "1 reply")
 
 
+def test_scrolled_past_a_message_while_its_answer_lands_one_is_not_taken_back_to_it(chat):
+    c = chat(of_long_answers(40)[:-1] + user("\n\n".join(f"line {i}" for i in range(14))) + say("a step\n\n" * 4), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    mine = c.probe()["rows"] - 2
+    # Its top still in view, then above it, by a wheel going down all the while.
+    seen = [read(c)[0] < mine]
+    c.append(say("one more step\n\n" * 8))
+    for _ in range(60): c.step("wheel", 300, 300, -500)
+    c.wait(300)
+    before = read(c)
+    seen.append(before[0] == mine and before[1] > 0.05)
+    away(c)
+    c.append(say("more " * 900))
+    c.wait(500)
+    c.step("restart")
+    c.wait(500)
+    back(c)
+    assert (seen, read(c)) == ([True, True], before)
+
+
 @pytest.mark.parametrize("new", [0, 40])
 def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
     c = chat(of_long_answers(), pane="p1")
