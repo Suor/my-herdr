@@ -659,6 +659,25 @@ def test_zooming_after_a_message_of_ones_own_still_follows_the_answer(chat, scal
     assert (at_end(p), p["unseen"]) == (True, False), p["scroll"]
 
 
+def test_a_new_width_still_follows_the_answer_over_tall_edits(chat):
+    tall = [r for i in range(12) for r in edit(f"/home/someone/proj/f{i}.py", [f"+{'some long words of code ' * 9}"] * 30) + say(f"text {i} " * 60)]
+    c = chat(session(tall, done()), size=(1000, 700))
+    c.wait(500)
+    c.append(user("my next question"))
+    c.wait(500)
+    c.append(say("a short start"))
+    c.wait(500)
+    seen = []
+    # Dragged at several paces: the chat looks where its end is between any two frames.
+    for by in (60, 45, 52, 7):
+        for widths in (range(1000, 470, -by), range(480, 1010, by)):
+            for w in widths: c.step("resize", w, 700)
+            c.wait(600)
+            p = c.probe()
+            seen.append((at_end(p), p["unseen"]))
+    assert seen == [(True, False)] * 8
+
+
 def test_a_new_width_keeps_what_is_read_in_place(chat, tmp_path):
     c = reading_at_pink(chat, tmp_path, (1000, 900))
     seen = [pink(c)]

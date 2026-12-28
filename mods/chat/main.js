@@ -1253,6 +1253,7 @@ export default class Chat extends View {
     if (dir !== Infinity && this.scroll.glide) return this.glide(dir, cx);
     if (this.stick && this.toOwn != null && this.scroll.go_to_place) return this.pageToOwn(cx);
     this.heads(dir < 0);
+    this.reflowed(cx);
     if (dir === Infinity && this.until != null) { this.cap = null; this.unseen = false; this.stick = true; this.syncViews(cx); return cx.notify(); }
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     let y = Math.max(0, Math.min(c - v, o + dir * v * 0.9));
