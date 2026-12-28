@@ -83,6 +83,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     thumbnail or sheet above. Claude gets the path: an image's becomes its image, any other stays text.
 27. Claude's dialogs (permissions, `/model` with Left/Right for effort, its questions) show as cards on their own
     tinted panel, the question standing out from the chat: Up/Down cycle, Enter picks; keys go to the dialog.
+    The card tells what is to be run and what for, the whole command even when it is taller than the terminal, and
+    when Claude is to refuse by itself. A dialog not understood shows as it is: Claude never waits in silence. **[t]**
 28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart, shown at once:
     never empty for a moment after a switch back.
 41. The input box has the same padding above and below its text, with images over the text or without.

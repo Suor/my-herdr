@@ -466,7 +466,60 @@ def test_a_dialog_stands_apart_from_the_chat(chat):
     q = ink(img, (0, 300, 700, 900))[0]
     from collections import Counter
     [(common, _)] = Counter(img.crop(tuple(v * 2 for v in q)).get_flattened_data()).most_common(1)
-    assert (common == page, c.probe()["ask"]) == (False, True)
+    assert (common == page, c.probe()["ask"]["question"]) == (False, "Where to put the fixed zip?")
+
+
+COMMAND = "cat > notes.sh <<'EOF'\n" + "\n".join(f"{i}. line" for i in range(1, 40)) + "\nEOF\nwc -l notes.sh; touch made"
+FAR = "/home/someone/" + "a-very-long-folder/" * 3 + "proj"
+# Taller than the terminal: its top, with what it is about, is out of the screen.
+TALL = [f" │ {line}" for line in COMMAND.split("\n")[-20:]] + ["╌" * 110, "", " Do you want to proceed?", " ❯ 1. Yes",
+        "   2. Yes, and don't ask again for cat and touch made * commands in", f"      {FAR}",
+        "   3. Yes, and switch to auto mode · auto mode handles these prompts for you", "   4. No", " ↑ 25 more lines", "",
+        " Claude Code will automatically block this request in 1m 43s, to avoid holding up an unattended session", "",
+        " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"]
+TRUST = ["● earlier", "", "─" * 110, " Trust this folder?", "", " /home/someone/proj", "", " Files here can run code without asking.", "",
+         " ❯ No, exit", "   Yes, I trust this folder", "", " enter to confirm · esc to cancel"]
+STRANGE = ["● earlier", "", "─" * 110, " Pick a color with the arrows", "", "   ◀ red ▶"]
+
+
+def asked(chat, screen, status="blocked", **kw):
+    call = {"type": "tool_use", "id": "tuX", "name": "Bash", "input": {"command": COMMAND, "description": "Count the notes"}}
+    c = chat(session(user("hi"), say("hello"), [{"type": "assistant", "message": {"content": [call]}}]), pane="p1", terminal="t1", **kw)
+    c.step("screen", "t1", screen)
+    c.step("state", "panes", [{**PANE, "terminal": "t1", "status": status}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(1000)
+    return c
+
+
+def test_a_question_taller_than_the_terminal_shows_whole(chat):
+    c = asked(chat, TALL)
+    ask = c.probe()["ask"]
+    assert (ask["call"], ask["question"], ask["blocks"], ask["tail"]) == (COMMAND, "Do you want to proceed?", "1m 43s", ["tab to amend · esc to cancel"])
+    assert [(o["label"], o["more"]) for o in ask["options"]] == [("Yes", []), (f"Yes, and don't ask again for cat and touch made * commands in {FAR}", []),
+        ("Yes, and switch to auto mode", ["auto mode handles these prompts for you"]), ("No", [])]
+    # Its end leaves no card behind.
+    c.step("screen", "t1", ["● done", "", "─" * 110, "❯ ", "─" * 110])
+    c.step("state", "panes", [{**PANE, "terminal": "t1", "status": "working"}])
+    c.wait(500)
+    assert c.probe()["ask"] is None
+
+
+def test_a_question_with_no_numbers_is_answered_by_a_click(chat):
+    c = asked(chat, TRUST)
+    ask = c.probe()["ask"]
+    assert (ask["question"], ask["more"], [o["label"] for o in ask["options"]], ask["current"]) == \
+        ("Trust this folder?", "/home/someone/proj\n\nFiles here can run code without asking.", ["No, exit", "Yes, I trust this folder"], 0)
+    c.ran.clear()
+    # The last option is over the line of keys.
+    c.click(300, 900 - 78 * c.zoom)
+    assert [args["keys"] for name, args in c.ran if name == "terminal.send_key"] == ["down", "enter"]
+
+
+@pytest.mark.parametrize("status", ["blocked", "working"])
+def test_a_question_not_understood_shows_as_it_is_while_claude_waits(chat, status):
+    ask = asked(chat, STRANGE, status).probe()["ask"]
+    assert (ask and ask["raw"]) == ("Pick a color with the arrows\n\n  ◀ red ▶" if status == "blocked" else None)
 
 
 @pytest.mark.parametrize("up", [0, 20, 1500])

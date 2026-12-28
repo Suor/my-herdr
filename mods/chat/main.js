@@ -26,7 +26,7 @@ const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 // A terminal on another machine (`box/t1`) has its Claude and its files there.
 // Runs where the transcript is. `rows path from`: the complete lines after `from`, cut to what the chat
 // reads, after a "consumed-up-to total" line; an image keeps only its [line offset, index] to fetch it by, and its size.
-// `image path offset index`: that image's base64.
+// `image path offset index`: that image's base64. `calls path 0`: the last commands Claude asked to run, whole.
 const TRANSCRIPT = `
 import base64, json, struct, sys
 mode, path, start = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -39,6 +39,15 @@ if mode == "image":
     f.seek(start)
     o = json.loads(f.readline())
     print(list(images(o["message"]["content"] if "message" in o else o["attachment"]["prompt"]))[int(sys.argv[4])]["source"]["data"])
+    sys.exit()
+if mode == "calls":
+    f.seek(max(0, f.seek(0, 2) - (1 << 20)))
+    calls = []
+    for line in f:
+        try: c = (json.loads(line).get("message") or {}).get("content")
+        except ValueError: continue
+        calls += [b["input"] for b in c if b.get("type") == "tool_use" and (b.get("input") or {}).get("command")] if isinstance(c, list) else []
+    print(json.dumps([{k: c.get(k) for k in ("command", "description")} for c in calls[-8:]]))
     sys.exit()
 # From its first bytes: the room for an image is the right one before it is loaded.
 def sides(data):
@@ -506,32 +515,70 @@ function offsetAt(box, cell) {
   return Math.min(at, box.draft.length);
 }
 
-// The dialog Claude waits on (a question or a permission) lives only on screen, below its last rule:
-// lead lines, then numbered options ("❯" marks the current one), each with indented details.
-function askBox(terminal) {
+// The dialog Claude waits on (a question or a permission) lives only on screen: a rule, what it is about, what is to be
+// run between two dashed rules, the question, its options ("❯" marks the current one) with indented details, the keys.
+// One taller than the terminal has its top cut, so it is told from the bottom up. `waits`: Claude says it waits.
+function askBox(terminal, waits) {
   const total = terminalRows(terminal, 0, 0)?.total;
   if (!total) return null;
   const from = Math.max(0, total - 100);
   const texts = terminalRows(terminal, from, total - from).rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+  const width = Math.max(...texts.map((s) => s.length));
   // A dialog's top is a ─ or ▔ rule; the prompt box's starts with "❯", and isn't one.
   const a = texts.findLastIndex((s) => /^[─▔]{8,}$/.test(s));
-  if (a < 0 || texts[a + 1]?.startsWith("❯")) return null;
+  if (texts[a + 1]?.startsWith("❯") || a < 0 && !waits) return null;
+  let rest = texts.slice(a + 1);
+  const dashes = rest.flatMap((s, i) => /^\s*╌{8,}$/.test(s) ? [i] : []), end = dashes.at(-1), start = dashes.at(-2) ?? -1;
+  const [title, ...about] = end == null || start < 0 ? [] : rest.slice(0, start).map((s) => s.trim()).filter(Boolean);
+  const body = end == null ? null : rest.slice(start + 1, end).map((s) => s.replace(/^ (│ ?)?/, "")).join("\n");
+  if (end != null) rest = rest.slice(end + 1);
+  // A request nobody answers is refused by Claude Code itself: it tells when, maybe over two lines.
+  let blocks = null;
+  const b = rest.findIndex((s) => /automatically block this request in/.test(s));
+  if (b >= 0) {
+    const n = /session/.test(rest[b]) ? 1 : 2;
+    blocks = rest.slice(b, b + n).map((s) => s.trim()).join(" ").match(/request in (.+?)(?:,|\.?$)/)?.[1] ?? "";
+    rest.splice(b, n);
+  }
+  const NUMBERED = /^(\s*(?:❯\s*)?)(\d+\.|▸)\s+(.*)$/;
+  // With no numbers the options are the lines in a column with the current one.
+  let option = (s) => s.match(NUMBERED);
+  if (!rest.some(option)) {
+    const at = rest.findIndex((s) => /^\s*❯\s+\S/.test(s)), col = rest[at]?.search(/[^\s❯]/);
+    if (at >= 0 && waits) {
+      let k = at;
+      while (rest[k - 1]?.trim()) k--;
+      const under = new Set();
+      for (; rest[k]?.trim(); k++) if (rest[k].search(/[^\s❯]/) === col) under.add(rest[k]);
+      option = (s) => under.has(s) ? [s, s.slice(0, col), "", s.slice(col)] : null;
+    }
+    else if (!waits || !rest.some((s) => s.trim())) return null;
+    // No options at all: it is shown as it is, to be answered by keys or in the terminal.
+    else return { raw: (body == null ? rest : texts.slice(a + 1)).map((s) => s.replace(/^ /, "")).join("\n").replace(/^\n+|\s+$/g, ""), options: [], current: 0, tail: [], blocks };
+  }
   const lead = [], options = [], tail = [];
-  let current = 0;
-  for (const s of texts.slice(a + 1)) {
-    // "❯ 2.  Opus 5.5 ✔     For complex work": label and description apart by 2+ spaces; "▸ More models" has no number.
-    const m = s.match(/^\s*(❯)?\s*(\d+\.|▸)\s+(.*)$/);
+  let current = 0, last = "";
+  for (const s of rest) {
+    const m = option(s), opt = options.at(-1), text = s.trim();
     if (m) {
-      if (m[1]) current = options.length;
-      const [label, ...more] = m[3].split(/\s{2,}/);
+      if (m[1].includes("❯")) current = options.length;
+      // "Opus 5.5 ✔     For complex work", "Yes, and switch to auto mode · auto mode handles…": the label, then what it means.
+      const [label, ...more] = m[3].split(/\s{2,}| · /);
       options.push({ num: m[2] === "▸" ? "" : m[2], label, more });
     }
-    else if (!options.length) lead.push(s.replace(/^\s*│?\s?/, ""));
-    else if (/^\s{4,}\S/.test(s)) options[options.length - 1].more.push(s.trim());
-    else if (s.trim()) tail.push(s.trim());
+    else if (!opt) lead.push(text);
+    else if (/^\s{4,}\S/.test(s)) {
+      // Wrapped, as its first word didn't fit, it goes on with the line before.
+      const wrapped = last.length + 1 + text.split(" ")[0].length > width - 1;
+      if (!wrapped) opt.more.push(text); else if (opt.more.length) opt.more[opt.more.length - 1] += ` ${text}`; else opt.label += ` ${text}`;
+    }
+    else if (text && !/^[↑↓] \d+ more/.test(text)) tail.push(text.split(" · ").filter((k) => !/^ctrl\+x r /.test(k)).join(" · "));
+    last = s;
   }
-  if (!options.length) return null;
-  return { lead: lead.join("\n").trim(), options, current, tail };
+  // A question of several tabs begins with them.
+  const tabs = /^Ask\s{2,}/.test(lead[0] ?? "") ? lead.shift().split(/\s{2,}/).slice(1).join(" · ") : null;
+  const paras = lead.join("\n").trim().split(/\n{2,}/), q = paras.findLastIndex((p) => p.endsWith("?")), at = q < 0 ? paras.length - 1 : q;
+  return { title: title ?? tabs, about: about.join(" "), body, cut: a < 0 && start < 0 && body != null, notes: paras.slice(0, at).join("\n\n"), question: paras[at], more: paras.slice(at + 1).join("\n\n"), options, current, tail, blocks };
 }
 
 // --- the view ---------------------------------------------------------------------------
@@ -812,11 +859,12 @@ export default class Chat extends View {
       // A command may start no turn.
       if (this.starting && (status === "working" || Date.now() - this.starting > 3000)) { this.starting = null; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
-      const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal) : null;
+      const ask = terminal && viewed && this.shown() && (status === "blocked" || this.ask) ? askBox(terminal, status === "blocked") : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
         // A dialog takes the keyboard while the input is hidden; its end, or its "Type something" option, gives it back.
         const mine = focused()?.pane === pane;
         this.ask = ask; cx.notify();
+        if (ask?.cut) this.findCall(ask.body, cx);
         if (this.typing()) { if (mine) this.input.focus(); }
         else if (ask && mine) this.askFocus.focus();
         if (!ask && this.askFocus.is_focused()) this.input.focus();
@@ -1775,12 +1823,25 @@ export default class Chat extends View {
     run("terminal.send_key", { terminal, keys: "enter" });
   }
 
+  // The top of a long command is out of the terminal, and what it is for with it: the transcript has it all.
+  async findCall(body, cx) {
+    const end = body.slice(body.lastIndexOf("\n") + 1).trim(), s = this.session;
+    if (!s?.path || this.call?.end === end) return;
+    this.call = { end };
+    const r = await transcript(s.machine, ["calls", s.path, "0"]).catch(() => null);
+    const found = r?.code === 0 && JSON.parse(r.stdout).findLast((c) => c.command.trimEnd().endsWith(end));
+    if (found && this.call?.end === end) { this.call = { ...found, end }; cx.notify(); }
+  }
+
   askCard(t) {
-    const ask = this.ask;
+    const ask = this.ask, call = ask.cut && this.call?.command ? this.call : null;
+    const title = call ? "Bash command" : ask.title, about = call ? call.description : ask.about;
+    const body = ask.raw ?? call?.command ?? (ask.cut ? `…\n${ask.body}` : ask.body);
+    const lang = title === "Bash command" ? "bash" : "", fence = "`".repeat(Math.max(3, ...(body?.match(/`+/g) ?? []).map((q) => q.length + 1)));
     // Keys go to Claude's dialog itself (←/→ change effort in /model, letters are shortcuts); the screen shows the result.
     const KEYS = ["up", "down", "left", "right", "enter", "escape", "tab"];
     // Its own tinted panel, the question in bold: it waits on the person and must not read as one more paragraph.
-    return div().w_full().max_w(900).mx_auto().px(24).pb(6).child(v_flex().id("ask").track_focus(this.askFocus).w_full().p(14).gap(6)
+    return div().w_full().max_w(900).mx_auto().px(24).pb(6).child(v_flex().id("ask").track_focus(this.askFocus).w_full().p(14).gap(10)
       .rounded(14).border_1().border_color(t.accent + "80").bg(t.accent + "14")
       .on_key_down((e, cx) => {
         const m = e.modifiers;
@@ -1788,13 +1849,26 @@ export default class Chat extends View {
         run("terminal.send_key", { terminal: props()?.terminal, keys: e.keystroke });
         cx.stop_propagation();
       })
-      .when(Boolean(ask.lead), (el) => el.child(div().pb(4).text_size(16).font_semibold().child(this.markdown("ask-lead", ask.lead))))
-      .children(ask.options.map((o, i) => v_flex().id(`ask-${i}`).px(12).py(8).rounded(10).border_1()
-        .border_color(i === ask.current ? t.accent : t.border).bg(t.raised).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.answer(i); })
-        .child(div().text_size(14).font_medium().child(o.num ? `${o.num} ${o.label}` : o.label))
-        .when(o.more.length > 0, (el) => el.child(div().text_size(13).text_color(t.dim).child(o.more.join(" "))))))
-      .children(ask.tail.map((line) => div().text_size(13).text_color(t.dim).child(line))));
+      .when(Boolean(title || about), (el) => el.child(v_flex().gap(2)
+        .when(Boolean(title), (el) => el.child(div().text_size(13).text_color(t.dim).child(title)))
+        .when(Boolean(about), (el) => el.child(div().text_size(15).child(about)))))
+      .when(Boolean(body), (el) => el.child(div().id("ask-body").w_full().max_h(240).overflow_y_scroll().child(this.markdown("ask-text", `${fence}${lang}\n${body}\n${fence}`))))
+      .when(Boolean(ask.notes), (el) => el.child(this.markdown("ask-notes", ask.notes)))
+      .when(Boolean(ask.question), (el) => el.child(div().text_size(16).font_semibold().child(this.markdown("ask-lead", ask.question))))
+      .when(Boolean(ask.more), (el) => el.child(this.markdown("ask-more", ask.more)))
+      .when(ask.blocks != null, (el) => el.child(h_flex().gap(6).items_center().text_size(13).text_color(t.working)
+        .child(svg("mods/workspace-chrome/clock.svg").size(14).flex_none().text_color(t.working)).child(`Refused by itself in ${ask.blocks}`)))
+      .when(ask.options.length > 0, (el) => el.child(v_flex().p(4).gap(2).rounded(10).border_1().border_color(t.border).bg(t.raised).children(ask.options.map((o, i) => {
+        const on = i === ask.current, ink = on ? t.background : t.foreground;
+        return h_flex().id(`ask-${i}`).items_start().px(10).py(6).gap(8).rounded(7).cursor_pointer().text_color(ink)
+          .when(on, (el) => el.bg(t.accent)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.answer(i); })
+          .when(Boolean(o.num), (el) => el.child(div().flex_none().min_w(14).text_size(14).text_color(on ? ink : t.dim).child(o.num.replace(".", ""))))
+          .child(v_flex().flex_1().min_w(0).child(div().text_size(14).font_medium().child(o.label))
+            .when(o.more.length > 0, (el) => el.child(div().text_size(13).text_color(on ? ink : t.dim).child(o.more.join(" ")))));
+      }))))
+      .when(Boolean(ask.raw), (el) => el.child(div().id("ask-terminal").text_size(14).text_color(t.accent).cursor_pointer().child("Answer in the terminal").on_click(() => this.showTerminal())))
+      .when(ask.tail.length > 0, (el) => el.child(div().text_size(13).text_color(t.dim).child(ask.tail.join(" · ")))));
   }
 
   async openLink(url) {
@@ -1885,7 +1959,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: Boolean(this.ask), stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
