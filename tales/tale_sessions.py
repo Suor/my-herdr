@@ -1,4 +1,5 @@
 """The list of sessions, open and closed: `mods/sessions`."""
+import base64
 import json
 import os
 import subprocess
@@ -126,3 +127,18 @@ def test_enter_goes_to_the_row_seen_first_whatever_is_found_later(sessions):
     c = sessions(AGENT)
     c.type("fence"); c.wait(1500); c.keys("enter")
     assert c.ran[-1][1]["argv"] == ["claude", "--resume", "bb"]
+
+
+def test_sessions_of_another_computer_are_there_at_once_after_a_restart(sessions):
+    c = sessions()
+    hc = c.dir / "bin/hc"
+    there = {"sessions": [{"id": "zz", "cwd": "/far/away", "title": "Paint the fence", "prompt": "", "at": 1e12}], "running": {}}
+    answer = {"code": 0, "stdout": base64.b64encode(json.dumps(there).encode()).decode(), "stderr": ""}
+    hc.write_text("#!/bin/sh\necho '%s'\n" % json.dumps(answer))
+    c.step("state", "machines", [{"name": None, "layout": "ready"}, {"name": "p1", "layout": "ready"}])
+    c.restart()
+    # It answers no more.
+    hc.write_text("#!/bin/sh\nexit 1\n")
+    c.restart()
+    c.type("fence"); c.keys("enter")
+    assert c.ran[-1:] == [["space.new", {"machine": "p1", "folder": "/far/away", "argv": ["claude", "--resume", "zz"]}]]

@@ -7,12 +7,13 @@ import { agents, spaces, machines, exec, run, notify, theme, props, closeOverlay
 const SHOWN = 100;
 const WARN = "#e3814f";
 const GROUPS = ["Open", "Closed", "Open outside Herdr"];
-// {machine: {sessions, running}}, kept between openings: shown at once, then read anew.
+// {machine: {sessions, running}}, kept between openings and restarts: shown at once, then read anew.
 const known = new Map();
 const key = (machine, id) => `${machine ?? ""}/${id}`;
 const one = (s) => (s ?? "").replace(/\s+/g, " ").trim();
 // As the tab strip names a tab: with no status glyph.
 const clean = (s) => one(s).replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}/~]+/u, "");
+const ready = () => machines().filter((m) => m.layout === "ready").map((m) => m.name);
 const base = (path) => path.split("/").filter(Boolean).pop() ?? "/";
 
 function ago(ms) {
@@ -30,7 +31,8 @@ export default class Sessions extends View {
     this.input.on("change", (_e, cx) => this.typed(cx));
     this.input.on("submit", () => this.go(this.rows().find((r) => r.key === this.at) ?? this.rows()[0]));
     this.input.focus();
-    for (const m of machines()) if (m.layout === "ready") this.ask(cx, m.name, "", (got) => known.set(m.name, got));
+    for (const { name } of machines()) if (!known.has(name)) try { known.set(name, JSON.parse(localStorage.getItem(`list-${name ?? ""}`)) ?? { sessions: [], running: {} }); } catch {}
+    for (const m of ready()) this.ask(cx, m, "", (got) => { known.set(m, got); localStorage.setItem(`list-${m ?? ""}`, JSON.stringify(got)); });
   }
 
   // Runs sessions.py there and hands over what it printed.
@@ -54,7 +56,7 @@ export default class Sessions extends View {
     const asked = ++this.asked;
     if (this.text.length > 2) cx.timer.after(250, (cx) => {
       if (asked !== this.asked) return;
-      for (const m of known.keys()) this.ask(cx, m, this.text, (got) => {
+      for (const m of ready()) this.ask(cx, m, this.text, (got) => {
         if (asked !== this.asked) return;
         // Those found join their groups: the row Enter goes to stays the one it was.
         this.at ??= this.rows()[0]?.key ?? null;
@@ -141,7 +143,7 @@ export default class Sessions extends View {
         .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().h_full().text_size(13).text_color(t.foreground))
         .when(this.waits > 0, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.dim).spin(900))))
-      .when(off.length > 0, (el) => el.child(div().flex_none().px(10).text_color(WARN).child(`⚠ No sessions from ${off.join(", ")}`)))
+      .when(off.length > 0, (el) => el.child(div().flex_none().px(10).text_color(WARN).child(`⚠ Could not read sessions from ${off.join(", ")}`)))
       .child(rows.length
         ? v_flex().id("list").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
           .children(rows.flatMap((r, k) => [...(first(k) ? [this.head(t, r.group, k)] : []), this.row(t, r, k === i)]))

@@ -162,7 +162,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     the words around. These come last in their groups, and Enter still goes to the row it would before.
 54. Enter or a click goes to an open one, and resumes a closed one in a new tab of its project's space, on its machine;
     a project with no space gets one. One open outside Herdr is told to be so, never started twice.
-55. Runs by programs (`claude -p`) are not listed. The list is there at once, and a machine out of reach is named.
+55. Runs by programs (`claude -p`) are not listed. The list is there at once, of other machines and after a restart
+    too, and a machine out of reach is named.
 
 ## The row of tabs (herdr-app, its `sheet-tabs`)
 
