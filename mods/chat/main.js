@@ -1013,7 +1013,8 @@ export default class Chat extends View {
       // The rows may take another height than when it was saved: those pixels can show another row, or be nowhere.
       const at = this.scroll.place?.()?.[1];
       if (known && (back ? at && (at[0] !== place[1][0] || Math.abs(at[1] - place[1][1]) > 0.01) : late)) { byRow = true; laid = 0; until = Date.now() + 1000; }
-      else if (back || late) { this.restore = null; task.cancel(); }
+      // Rows above may still be growing, as a big table does: the place is kept by its row from here on.
+      else if (back || late) { this.restore = null; task.cancel(); if (known && back) this.scroll.go_to_place(place); }
       cx.notify();
     });
   }

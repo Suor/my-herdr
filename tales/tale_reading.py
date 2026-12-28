@@ -3,6 +3,7 @@ import json
 import time
 
 import pytest
+from PIL import Image
 
 from conftest import CODE_BOXES, boxes, ink
 from records import *
@@ -269,6 +270,29 @@ def test_scrolled_past_a_message_while_its_answer_lands_one_is_not_taken_back_to
     c.wait(500)
     back(c)
     assert (seen, read(c)) == ([True, True], before)
+
+
+def test_rows_above_growing_after_an_update_do_not_move_what_is_read(chat, tmp_path):
+    files = [tmp_path / f"shot{k}.png" for k in range(4)]
+    for f in files: Image.new("RGB", (800, 600), "#336699").save(f)
+    c = chat(session(long(12) + say("Look:\n\n" + "\n\n".join(f"The shot is `{f}`." for f in files)) + user("go") + say("a long line\n\n" * 60), done()), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(1500)
+    c.wheel(300, 300, 900)
+    c.wait(500)
+    before, tall = read(c), c.probe()["scroll"]["c"]
+    # Now taller, and slow to come, as from another machine.
+    for f in files: Image.new("RGB", (600, 800), "#336699").save(f)
+    (c.dir / "bin/identify").write_text('#!/bin/sh\nsleep 1\nexec /usr/bin/identify "$@"\n')
+    (c.dir / "bin/identify").chmod(0o755)
+    c.step("restart")
+    seen = set()
+    for _ in range(150):
+        c.step("wait", 16)
+        p = c.probe()
+        if p["place"] and p["scroll"]["y"] > 0: seen.add(read(c))
+    assert (seen, c.probe()["scroll"]["c"] > tall + 20) == ({before}, True)
 
 
 @pytest.mark.parametrize("new", [0, 40])
