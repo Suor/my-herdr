@@ -10,12 +10,17 @@ LOGS = Path.home() / ".config/herdr-app/cache/chat/moves"
 BY_HAND = {"wheel", "next", "goTo", "goToRow", "goToShare", "send", "open"}
 
 
-def events(dir):
-    """Events of each terminal by time: one chat can go on in another copy, after a reload or a look at the terminal."""
-    chats = {}
+def events(dir, read):
+    """Events of each terminal by time: one chat can go on in another copy, after a reload or a look at the terminal.
+    `read` keeps the files between calls: only chats with something new since the last one are told."""
+    fresh = set()
     for f in sorted(dir.glob("*.jsonl")):
+        stat = f.stat()
+        written = stat.st_mtime_ns, stat.st_size
+        if f.name in read and read[f.name][0] == written: continue
         try: lines = [json.loads(line) for line in f.read_text().splitlines()]
         except ValueError: continue  # Being written.
+        chats = {}
         # What comes before the session is found belongs to it too.
         who = next(((m[2].get("terminal"), m[2]["path"]) for m in lines if m[1] == "chat" and m[2].get("path")), None)
         for t, what, *rest in lines:
@@ -25,7 +30,9 @@ def events(dir):
                 continue
             if not who: continue
             chats.setdefault(who, []).append((rest[1] if what == "wheel" else t, what, arg, f.name))
-    for who, list in chats.items(): yield who, sorted(list, key=lambda e: e[0])
+        read[f.name] = written, chats
+        fresh |= chats.keys()
+    for who in fresh: yield who, sorted((e for name in sorted(read) for e in read[name][1].get(who, [])), key=lambda e: e[0])
 
 
 def unasked(events):
@@ -82,8 +89,9 @@ def main():
     o = p.parse_args()
     since = time.mktime(time.strptime(time.strftime("%F ") + o.since, "%Y-%m-%d %H:%M")) * 1000
     if since > time.time() * 1000: since -= 86400e3
+    read = {}
     while True:
-        found = [(who, *u) for who, list in events(o.dir) for u in unasked(list) if u[0] >= since]
+        found = [(who, *u) for who, list in events(o.dir, read) for u in unasked(list) if u[0] >= since]
         for u in sorted(found, key=lambda u: u[1]): tell(*u)
         if found or not o.follow: sys.exit(bool(found))
         time.sleep(5)
