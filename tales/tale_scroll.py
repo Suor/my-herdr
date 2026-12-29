@@ -659,6 +659,22 @@ def test_zooming_after_a_message_of_ones_own_still_follows_the_answer(chat, scal
     assert (at_end(p), p["unseen"]) == (True, False), p["scroll"]
 
 
+def test_a_window_frozen_as_an_answer_comes_never_drops_to_the_top(chat):
+    c = chat(session(*[say(f"text {i} " * 60) for i in range(60)], done()))
+    c.wait(500)
+    c.append(user("my next question"))
+    c.wait(500)
+    c.append(say("a short start"))
+    c.wait(500)
+    c.step("freeze", True)
+    c.append(say("a long answer " * 500) + done())
+    c.wait(1000)
+    c.step("freeze", False)
+    c.wait(500)
+    p = c.probe()
+    assert (p["place"][1][0], p["place"][1][1] < 0.05) == (60, True)
+
+
 def test_a_new_width_still_follows_the_answer_over_tall_edits(chat):
     tall = [r for i in range(12) for r in edit(f"/home/someone/proj/f{i}.py", [f"+{'some long words of code ' * 9}"] * 30) + say(f"text {i} " * 60)]
     c = chat(session(tall, done()), size=(1000, 700))

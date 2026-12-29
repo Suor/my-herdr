@@ -819,8 +819,9 @@ export default class Chat extends View {
         if (!this.dirty) this.redraw.clear();
       }
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
-      // Not before it is drawn, however long a frame takes: with nothing to scroll to, the view goes to the top.
-      if (this.target && this.frames > this.target.frame && Date.now() - this.target.at > 300) { this.target = null; cx.notify(); }
+      // Not before the view is there, however long a frame takes: with nothing to scroll to, it goes to the top.
+      this.arrived();
+      if (this.target && Date.now() - this.target.at > (this.target.there ? 300 : 3000) && this.frames > this.target.frame + (this.target.there ? 0 : 5)) { this.target = null; cx.notify(); }
       if (!this.restore && this.rows.length && this.shown() && this.settled()) {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
@@ -864,6 +865,7 @@ export default class Chat extends View {
       if (p && !this.onScreen) { this.follower?.cancel(); this.follower = null; }
       else this.follower ??= cx.timer.every(16, (cx) => {
         if (this.still()) return;
+        this.arrived();
         this.reflowed(cx);
         this.moveBar(cx);
         this.lifted();
@@ -1343,8 +1345,14 @@ export default class Chat extends View {
     if (dir !== Infinity) this.cap = null;
     if (y >= c - v - 1 && this.until == null) this.atEnd(y); else this.stick = false;
     this.target = { y, h: v, at: Date.now(), frame: this.frames };
-    this.scroll.scroll_to_item(1);
+    if (Math.abs(y - o) >= 1) this.scroll.scroll_to_item(1);
     cx.notify();
+  }
+
+  // The scroll asked for takes two frames, and then the reader may scroll on.
+  arrived() {
+    const s = this.scroll, end = s.content_size().height - s.viewport_size().height;
+    if (this.target && Math.abs(s.offset().y - Math.min(this.target.y, end)) < 1) this.target.there = true;
   }
 
   next(cx) {
