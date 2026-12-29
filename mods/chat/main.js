@@ -993,6 +993,7 @@ export default class Chat extends View {
         this.saveLog();
         const { terminal, path } = this.session ?? {};
         this.moves = [[now, "chat", { terminal, path }]];
+        this.written = { n: 0, text: "" };
         this.movesFile = `${MOVES}/${now}-${(terminal ?? "").replaceAll("/", "-")}-${Math.random().toString(36).slice(2, 6)}.jsonl`;
       }
       this.moves.push(what === "wheel" ? [now, what, arg, now] : [now, what, arg]);
@@ -1032,7 +1033,10 @@ export default class Chat extends View {
   saveLog() {
     if (!this.unsaved) return;
     this.unsaved = false;
-    writeFile(this.movesFile, this.moves.map((m) => JSON.stringify(m) + "\n").join("")).catch(() => {});
+    // Only the last one may still change.
+    const w = this.written, line = (m) => JSON.stringify(m) + "\n";
+    while (w.n < this.moves.length - 1) w.text += line(this.moves[w.n++]);
+    writeFile(this.movesFile, w.text + line(this.moves.at(-1))).catch(() => {});
   }
 
   // One's own message is known by its pixels: it goes up by as much as the rows gone above took, once they are.
