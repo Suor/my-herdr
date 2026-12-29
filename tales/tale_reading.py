@@ -316,6 +316,24 @@ def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
         assert read(c) == before
 
 
+@pytest.mark.parametrize("new", [2, 60])
+@pytest.mark.parametrize("how", ["copy", "restart"])
+def test_answers_coming_to_a_chat_started_anew_not_on_screen_leave_the_end_last_seen(chat, how, new):
+    c = chat(of_long_answers(), pane="p1")
+    c.step("state", "panes", [{**PANE, "status": "idle"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    before = read(c)
+    away(c)
+    c.step(how, "hide")
+    c.wait(500)
+    for part in (0, 1):
+        c.append([r for i in range(new) for r in tools("Bash") + say(f"new {part} {i}")])
+        c.wait(500)
+    back(c)
+    assert (read(c), c.probe()["unseen"]) == (before, True)
+
+
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("up", [0, 3000, 10**6])
 def test_a_message_landing_after_a_mod_reload_not_on_screen_is_followed_only_from_the_end(chat, up, together):

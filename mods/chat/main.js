@@ -1192,6 +1192,7 @@ export default class Chat extends View {
 
   // Shows the rows added after the first `before` ones, when the message at `unanswered` had no answer yet.
   grown(s, before, unanswered, cx) {
+    const held = this.stick;
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
     const own = this.rows.slice(before).some((r) => r.kind === "user");
@@ -1228,7 +1229,8 @@ export default class Chat extends View {
       this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now(), frame: this.frames };
       this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
     }
-    const pos = !before && this.rows.length ? loadPos(s.key ?? s.path) : null;
+    // At the end but never drawn, a copy has no place of its own to stay at: it is the one last seen.
+    const pos = (!before || held && !this.stick && !this.scroll.viewport_size().height) && this.rows.length ? loadPos(s.key ?? s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
     // An answer followed then has been followed since: its message is at the top, or the end is in view.
