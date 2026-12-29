@@ -1164,6 +1164,7 @@ export default class Chat extends View {
     const terminal = mine.terminal, gen = mine.gen = (mine.gen ?? 0) + 1, live = () => this.session === mine && mine.gen === gen;
     const again = (cx) => { this.attach(null, cx); this.attach(terminal, cx); };
     cx.spawn(async (cx) => {
+      let pause = 1000;
       while (live() && mine.command) {
         const c = mine.codex = new Codex({ command: mine.command, thread: THREADS.get(terminal), title: mine.title, seen: mine.seen ??= new Set() });
         this.watch = { cancel: () => c.close() };
@@ -1175,7 +1176,7 @@ export default class Chat extends View {
           for (;;) {
             const e = await c.next();
             if (!live()) break;
-            mine.beat = Date.now();
+            mine.beat = Date.now(); pause = 1000;
             if (e.thread) { THREADS.set(terminal, e.thread); return again(cx); }
             THREADS.set(terminal, c.thread);
             Object.assign(mine, { key: `codex:${c.thread}`, cwd: c.cwd ?? mine.cwd });
@@ -1184,9 +1185,10 @@ export default class Chat extends View {
         } catch (e) {
           if (live()) { console.error(`chat: ${mine.path}: ${e?.stack ?? e}`); this.error = `Codex can't be reached: ${e?.message ?? e}`; cx.notify(); }
         } finally { ping.cancel(); c.close(); }
-        // Codex may have been started again, with another server.
+        // Codex may have been started again, with another server. One that can't be reached at all is asked ever less often.
         let now;
-        while (live() && !now) { await cx.sleep(1000); now = await sessionOf(terminal).catch(() => null); }
+        while (live() && !now) { await cx.sleep(pause); now = await sessionOf(terminal).catch(() => null); }
+        pause = Math.min(2 * pause, 30000);
         if (live() && (now.path !== mine.path || !now.command)) return again(cx);
       }
     });

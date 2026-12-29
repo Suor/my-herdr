@@ -288,6 +288,17 @@ def test_a_lost_connection_comes_back_with_what_was_missed(codex):
     rows(c, 3)
 
 
+def test_a_server_out_of_reach_is_asked_ever_less_often(codex):
+    c = codex(user("hi"))
+    rows(c, 1)
+    (c.dir / "bin/codex").write_text("#!/bin/sh\nexit 1\n")
+    (c.dir / "hc.log").write_text("")
+    asyncio.run_coroutine_threadsafe(c.server.ws.close(), c.server.loop).result(5)
+    # A second after it is lost, then two more, then four.
+    c.wait(11000)
+    assert (c.dir / "hc.log").read_text().splitlines() == ["get t1 --json"] * 3
+
+
 def test_a_failed_turn_tells_why(codex):
     c = codex(user("hi"))
     rows(c, 1)
