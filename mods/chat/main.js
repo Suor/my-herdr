@@ -2498,7 +2498,12 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  drawn() { return [...this.views.keys()].filter((i) => i >= this.first && i < this.end()).sort((a, b) => a - b); }
+  // Asked for many times a frame.
+  drawn() {
+    const { first } = this, end = this.end();
+    if (!this.order || this.order.first !== first || this.order.end !== end) this.order = { first, end, rows: [...this.views.keys()].filter((i) => i >= first && i < end).sort((a, b) => a - b) };
+    return this.order.rows;
+  }
 
   setShow(kind, look, cx) { showsSet++; this.refocus(); herdr.setShared(DIFFS, { ...diffsShown(), [kind]: look }); this.applyShows(cx); cx.notify(); }
 
@@ -2529,6 +2534,7 @@ export default class Chat extends View {
   }
 
   syncViews(cx, changed = Infinity) {
+    this.order = null;
     const first = this.firstDrawn(), head = (i) => this.head(i);
     while (changed > 0 && !head(changed)) changed--;
     for (const [i, v] of this.views) if (i < first || i >= this.end() || !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
@@ -2550,7 +2556,7 @@ export default class Chat extends View {
     for (const [i, v] of [...this.views].filter(([i]) => i >= this.first && i < this.end()).sort((a, b) => a[0] - b[0])) {
       try { el = el.child(v, { keep: true }); }
       catch (e) {
-        this.views.delete(i); this.remake = true;
+        this.views.delete(i); this.order = null; this.remake = true;
         el = el.child(this.drawRow(i));
       }
     }
