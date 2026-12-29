@@ -37,7 +37,7 @@ def events(dir, read):
 
 def unasked(events):
     """(time, what is wrong, view before, view after, events that led there) for each move not of the reader's doing."""
-    was, was_t, acts, trail, old = None, 0, [], [], None
+    was, was_t, was_in, acts, trail, old = None, 0, None, [], [], None
     for t, what, arg, file in events:
         trail = [*trail[-30:], (t, what, arg)]
         # Kept at the end the chat pages there itself, else it is a key.
@@ -45,10 +45,10 @@ def unasked(events):
         if what != "view" or not arg["shown"] or arg["moving"] or arg.get("share") is None or arg.get("at") is None: continue
         # A message there from the start may have been answered long ago, unless Claude is at it.
         if old is None: old = arg["own"] - (arg.get("status") == "working")
-        now, before = arg, was
+        now, before, apart = arg, was, file != was_in
         # What the reader did may take a while to be laid out.
         acts = [a for a in acts if t - a[0] < 1500 or a[0] >= was_t]
-        was, was_t = arg, t
+        was, was_t, was_in = arg, t, file
         if not before: continue
         left, left_before = (v["c"] - v["y"] - v["h"] for v in (now, before))
         same = (now["w"], now.get("zoom")) == (before["w"], before.get("zoom"))
@@ -68,7 +68,8 @@ def unasked(events):
             if not (left < 2 and (left_before < 2 or now["h"] > before["h"]) or left_before < 2 and left < now["h"] and not same or before.get("stick") and (now["row"], now["share"]) >= (before["row"], before["share"])): yield t, "moved by itself", before, now, trail
         elif acts and {a[1] for a in acts} == {"wheel"} and far > 3 * wheel + 1500: yield t, "moved farther than scrolled", before, now, trail
         elif left_before < 2 < left and now["rows"] > before["rows"] and before["own"] > max(old, now["row"]) and not now.get("stick") and now["y"] == before["y"] \
-                and not abs((before.get("mine") or -1) - before["y"]) < 20:  # at the top already
+                and not abs((before.get("mine") or -1) - before["y"]) < 20 \
+                and not (apart and now["own"] > before["own"]):  # at the top already, or come between two copies
             yield t, "answer not followed", before, now, trail
 
 
