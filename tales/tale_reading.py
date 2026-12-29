@@ -340,6 +340,9 @@ def test_images_slow_to_come_to_rows_above_do_not_move_what_is_read(chat, tmp_pa
         seen.add(read(c))
         tall.append(c.probe()["scroll"]["c"])
     assert (len(seen), tall[-1] > tall[0] + 500) == (1, True)
+    c.wait(4000)
+    views = [e for f in (c.home / "cache/chat/moves").glob("*.jsonl") for _t, what, *rest in map(json.loads, f.read_text().splitlines()) if what == "view" for e in rest]
+    assert views[-1]["moving"] is False
 
 
 @pytest.mark.parametrize("new", [0, 40])

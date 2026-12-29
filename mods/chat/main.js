@@ -861,7 +861,7 @@ export default class Chat extends View {
       this.tuck(cx);
       if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
       if (this.dirty) {
-        this.steady();
+        this.steady(cx);
         this.dirty--;
         for (const i of this.redraw) { const v = i == null ? null : this.views.get(i); if (i == null) cx.notify(); else if (v) cx.notify(v); }
         if (!this.dirty) this.redraw.clear();
@@ -1470,12 +1470,14 @@ export default class Chat extends View {
   ownAt(cx) { this.reflowed(cx); const c = this.scroll.content_size().height; return c ? c - FOOT : null; }
 
   // A picture come to a row above the view makes it taller: what is read stays by its row, not by its pixels.
-  steady() {
+  steady(cx) {
     const place = this.scroll.place?.(), k = place?.[1]?.[0], row = this.drawn()[k];
     // Only the first draw after it came gives it its size.
     if (this.dirty !== 10 || row == null || this.stick || this.restore || this.target || this.lift || ![...this.redraw].some((i) => i != null && i < row)) return;
     this.lift = { row, place, k, y: this.scroll.offset().y, at: Date.now(), frame: this.frames };
     this.scroll.go_to_place(place);
+    // The lift ends with a frame of the chat, and an image redraws only its row.
+    cx.notify();
   }
 
   // The remembered height would leave a void over the rows at another width, and push them up by what comes below.
