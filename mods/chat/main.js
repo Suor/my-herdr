@@ -873,7 +873,7 @@ export default class Chat extends View {
         this.follow(s, cx);
       }
       // Scrolled down to the very end by wheel: the chat keeps to the end again. Only a scroll counts:
-      // new rows not laid out yet leave the end where it was.
+      // new rows not laid out yet leave the end where it was. A touchpad's momentum may die a hair short of the end.
       const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
       // Hidden, or not laid out since the last time, it would seem near its end for ever, and draw the whole session.
       if (this.slid && (this.slid.o !== o || this.slid.c !== c)) this.slid = null;
@@ -881,7 +881,7 @@ export default class Chat extends View {
         if (this.first > 0 && o < v) { this.slide(cx, true); cx.notify(); }
         else if (this.until != null && o + 2 * v > c) { this.slide(cx); cx.notify(); }
       }
-      if ((this.wheeled || Date.now() - this.glideAt < 700) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - 1) { this.atEnd(o); cx.notify(); }
+      if ((this.wheeled || Date.now() - this.glideAt < 700) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - (this.wheeled === "down" ? 4 : 1)) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
       // Out of sight nothing is: the end told is still the old one.
@@ -2584,7 +2584,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows

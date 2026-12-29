@@ -303,6 +303,25 @@ def test_back_at_the_end_the_answer_is_followed_again_until_the_message_is_at_th
     assert (p["first"] + p["place"][1][0], p["place"][1][1] < 0.05, new_badge(c) is not None) == (mine, True, True)
 
 
+@pytest.mark.parametrize("way, left", [("down", 0), ("up", 3)])
+def test_a_hair_off_the_end_the_answer_is_followed_only_if_scrolled_down_to_there(chat, way, left):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    c.append(user("my next question") + say("a short start"))
+    c.wait(800)
+    off = lambda p: round(p["c"] - p["y"] - p["h"])
+    if way == "down": c.wheel(300, 300, 400)
+    c.wait(500)
+    c.wheel(300, 300, 3 * c.zoom if way == "up" else -(off(c.probe()["scroll"]) - 3) * c.zoom)
+    c.wait(500)
+    was = c.probe()["scroll"]
+    assert off(was) == left
+    c.append(say("two\n\nmore\n\nlines"))
+    c.wait(1000)
+    now = c.probe()["scroll"]
+    assert (now["c"] > was["c"] + 20, off(now) == 0) == (True, way == "down")
+
+
 @pytest.mark.parametrize("last", ["| a | b |\n|---|---|\n" + "| x | y |\n" * 40, "```\n" + "code line\n" * 50 + "```"])
 def test_an_answer_right_under_the_view_counts(chat, last):
     c = chat(session(long(), user("q"), say(last), done()))
