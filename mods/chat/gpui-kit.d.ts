@@ -22655,6 +22655,9 @@ declare module "herdr" {
    *  `panes().find((p) => p.pane === props().pane)`. Live. */
   export function panes(): PaneInfo[];
 
+  /** One of `panes()` by its id, or null: costs a mod that looks at its own often much less. Live. */
+  export function pane(id: string): PaneInfo | null;
+
   /** Sets the navigation order for agent.next, agent.prev and agent.select.
    *  Call when rendering the list. The last order stays in memory until another call or app restart.
    *  Missing agents drop out of the order. Unlisted agents follow in model order.
@@ -22681,6 +22684,10 @@ declare module "herdr" {
     version: number;
     rows: { cells: { text: string; wide: boolean; faint: boolean }[]; wrapped: boolean }[];
   } | null;
+
+  /** `terminalRows`, each row as its text: blanks are spaces, those at the end are left out.
+   *  Much cheaper when the cells' looks don't matter. */
+  export function terminalText(terminal: string, from: number, count: number): { total: number; version: number; rows: string[] } | null;
 
   /** Syntax colors of `code` in `lang` (a language name or file extension), as fenced code blocks get them:
    *  [start, end, "#rrggbb"] in UTF-16 offsets. Empty for a language it doesn't know. */
