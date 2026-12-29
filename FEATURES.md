@@ -46,6 +46,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 12. Images in Claude's answer show after the paragraph naming them, a file read several times as last read, small and in one row of same-height thumbnails
     (about three to a row, then wrapping), spaced, with a margin before and after, from the first draw. None is
     stretched over 100%, as in the viewer; the others in the row keep their size.
+    A sound file named by its path, a link or a `file://` address has a player there, as in a browser: a button, the time and
+    a slider, of several with their names. One plays at a time, through a switch to the terminal and back too. **[t]**
 13. A click on an image opens it in the viewer (below); closing it leaves the chat where it was.
 14. `!cmd` shows as the person's message and its output as a block, syntax-colored when the command tells the
     format (`cat Makefile`, a `#!` line, `git diff`).

@@ -18,7 +18,7 @@ VIEWER = Path(os.environ.get("TALES_VIEWER", Path(__file__).parent.parent / "mod
 LOOK = Path(os.environ.get("TALES_LOOK", "~/.config/herdr-app")).expanduser()
 CWD = "/home/someone/proj"
 # Where a place is kept to the pixel, a scale other than 1 rounds them otherwise.
-SCALED = {"tale_scroll", "tale_reading", "tale_bar", "tale_find", "tale_edits", "tale_rows", "tale_settings", "tale_log"}
+SCALED = {"tale_sound", "tale_scroll", "tale_reading", "tale_bar", "tale_find", "tale_edits", "tale_rows", "tale_settings", "tale_log"}
 
 
 @pytest.fixture(scope="session")

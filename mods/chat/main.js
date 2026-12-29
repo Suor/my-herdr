@@ -1,7 +1,7 @@
 // A Claude Code pane drawn as a chat (`pane.view {mod: "chat"}`, props {pane, terminal}):
 // read from its jsonl transcript, typed into its terminal.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, TextView, TextareaState, Textarea, ScrollHandle, Editor, EditorState, Slider, SliderState, SliderTrack, SliderIndicator, SliderThumb } from "gpui-base";
 import * as herdr from "herdr";
 import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watchFolder, notify, checking, terminalRows, terminals, focused, panes, openOverlay } from "herdr";
 import { writeFile, readFile, readdir, unlink, mkdir, exists } from "fs/promises";
@@ -435,6 +435,35 @@ const IMAGE = /!\[[^\]]*\]\(<?((?:~|\/)[^)>\s]+\.(?:png|jpe?g|gif|webp|svg))>?\)
 // An image file named by its path in a code span: shown too, when the file is there.
 const NAMED_IMAGE = /`([^`\s]*\/[^`\s]+\.(?:png|jpe?g|gif|webp))`/g;
 
+// A sound file an answer names: in a code span, a link, or by its `file://` address.
+const NAMED_SOUND = /(?:`|\]\(<?)(?:file:\/\/)?((?!https?:)[^`()<>\s]*\/[^`()<>\s]+\.(?:wav|mp3|og[ga]|opus|flac|m4a|aac))[`>)]|file:\/\/(\/[^\s<>`)]+\.(?:wav|mp3|og[ga]|opus|flac|m4a|aac))/g;
+
+// What plays, whichever chat shows it: { file, at, since }, seconds and when it started from there.
+let SOUND = null;
+const HEARD = new Map(); // file → the second it was left at
+const soundAt = (file) => SOUND?.file === file ? SOUND.at + (Date.now() - SOUND.since) / 1000 : HEARD.get(file) ?? 0;
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+// As wide from the start as at the end, for the slider by it to stay.
+const played = (at, long) => `${clock(at).padStart(clock(long).length, "0")} / ${clock(long)}`;
+// One player at a time, that of a chat before a mod reload too; its number may have gone to another program since.
+const HUSH = 'p=$(cat "$1" 2>/dev/null); [ "$p" ] && grep -qa ffplay "/proc/$p/cmdline" 2>/dev/null && kill "$p"; ';
+
+// The player goes by itself: a command of a mod's own may not take as long as a song.
+function playSound(file, at) {
+  if (SOUND) HEARD.set(SOUND.file, soundAt(SOUND.file));
+  const now = SOUND = { file, at, since: Date.now() };
+  exec("sh", ["-c", `${HUSH}command -v ffplay > /dev/null || { echo "ffplay is not installed" >&2; exit 1; }
+    ffplay -nodisp -autoexit -loglevel quiet -ss "$2" "$3" > /dev/null 2>&1 & echo $! > "$1"`, "_", `${CACHE}/playing`, String(at), file])
+    .then((r) => { if (r.code !== 0) throw r.stderr; })
+    .catch((e) => { if (SOUND === now) { SOUND = null; HEARD.set(file, at); } notify({ title: `Can't play ${baseName(file)}`, body: String(e), level: "error" }); });
+}
+
+function pauseSound() {
+  HEARD.set(SOUND.file, soundAt(SOUND.file));
+  SOUND = null;
+  exec("sh", ["-c", HUSH, "_", `${CACHE}/playing`]).catch(() => {});
+}
+
 // A path in the person's message, dropped or typed: quoted when it has spaces.
 const NAMED = /(?<=^|\s|(?<!\])\()(?:'((?:~|\/)[^'\n]+)'|"((?:~|\/)[^"\n]+)"|((?:~\/|\/)[^\s'"`)]*[^\s'"`).,;:!?]))/gm;
 // "/api/users" is prose: a path has an extension or starts where files live.
@@ -460,20 +489,20 @@ function namedFiles(text) {
 
 // Splits markdown around ```mermaid blocks, ![](local image) references and the image rows it names.
 function pieces(md, images = []) {
-  const out = [], left = [...images];
+  const out = [], left = [...images], heard = new Set();
   let at = 0;
   for (const m of md.matchAll(/```mermaid\n([\s\S]*?)```/g)) {
-    textPieces(out, md.slice(at, m.index), left);
+    textPieces(out, md.slice(at, m.index), left, heard);
     out.push({ mermaid: m[1] });
     at = m.index + m[0].length;
   }
-  textPieces(out, md.slice(at), left);
+  textPieces(out, md.slice(at), left, heard);
   if (left.length) out.push({ images: left.map((row) => ({ row })) });
   return out;
 }
 
-// Images go after the paragraph that references them, in one row, so its text reads unbroken.
-function textPieces(out, md, left) {
+// Images go after the paragraph that references them, in one row, so its text reads unbroken; a sound's player, at its first mention.
+function textPieces(out, md, left, heard) {
   for (const para of md.split(/(?<=\n[ \t]*\n)/)) {
     const files = [];
     const text = para.replace(IMAGE, (_m, file) => { files.push({ file }); return ""; });
@@ -484,6 +513,8 @@ function textPieces(out, md, left) {
     if (last?.md != null) last.md += text;
     else if (text.trim()) out.push({ md: text });
     if (files.length) out.push({ images: files });
+    const sounds = [...para.matchAll(NAMED_SOUND)].map(([m, a, b]) => { try { return m.includes("file://") ? decodeURI(a ?? b) : a; } catch { return a ?? b; } }).filter((f) => !heard.has(f) && heard.add(f));
+    if (sounds.length) out.push({ sounds });
   }
 }
 
@@ -740,6 +771,7 @@ export default class Chat extends View {
     this.queued = new Set(); // the pending messages Claude has in its queue
     this.drafts = new Map(); // a pending message → its input content, for one with tokens
     this.session = null; // { terminal, path, cwd, size }
+    this.sliders = new Map(); // sound file → its player's { state, long, rows, held }
     this.assets = new Map(); // key → app-relative path, or null while being made
     this.scroll = ScrollHandle.new();
     this.scroll.keep_place?.(true);
@@ -864,6 +896,7 @@ export default class Chat extends View {
       // Hidden, it has no layout to follow, and many open chats would keep the app busy.
       if (p && !this.onScreen) { this.follower?.cancel(); this.follower = null; }
       else this.follower ??= cx.timer.every(16, (cx) => {
+        this.moveSounds(cx);
         if (this.still()) return;
         this.arrived();
         this.reflowed(cx);
@@ -2054,11 +2087,12 @@ export default class Chat extends View {
 
   // An image row's or a diagram's file in the app folder with its size, made once (async); null until ready.
   // The size is needed up front: an image laid out before its file loads gets no height and overlaps what follows.
-  asset(key, make) {
+  asset(key, make, measure) {
     if (!this.assets.has(key) || this.assets.get(key) === null) (this.waiting ??= new Map()).set(key, [...(this.waiting.get(key) ?? []), this.drawing ?? null]);
     if (!this.assets.has(key)) {
       this.assets.set(key, null);
       make().then(async (path) => {
+        if (measure) return measure(path);
         const r = await exec("identify", ["-format", "%w %h", `${appHome()}/${path}[0]`]);
         const [w, h] = r.stdout.split(" ").map(Number);
         if (!(w && h)) throw new Error(r.stderr);
@@ -2105,6 +2139,59 @@ export default class Chat extends View {
     });
   }
 
+  // Null until its length is known, false when there is no such sound.
+  sound(path) {
+    const abs = absPath(path, this.session?.cwd ?? home()), cwd = this.session?.cwd ?? home(), m = this.session?.machine;
+    return this.asset(`sound-${hash(abs)}`, async () => {
+      const here = await locate(null, abs, cwd);
+      if (here || !m) return here ?? abs;
+      const file = `${CACHE}/sound-${hash(abs)}${abs.slice(abs.lastIndexOf("."))}`;
+      const got = await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3"', "_", m, await locate(m, abs, cwd) ?? abs, file]);
+      if (got.code !== 0) throw new Error(got.stderr);
+      return file;
+    }, async (file) => {
+      const r = await exec("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]);
+      if (!(Number(r.stdout) > 0)) throw new Error(r.stderr);
+      return { path: file, long: Number(r.stdout) };
+    });
+  }
+
+  // The slider moves by itself, its row is drawn anew only for another second told.
+  moveSounds(cx) {
+    for (const [file, s] of this.sliders) {
+      if (SOUND?.file === file && soundAt(file) >= s.long) { SOUND = null; HEARD.set(file, s.long); }
+      const at = s.held ?? Math.min(s.long, soundAt(file)), told = `${SOUND?.file === file} ${Math.floor(at)}`;
+      if (!s.state) {
+        s.state = SliderState.new({ min: 0, max: s.long, step: 0.01 });
+        s.state.on("change", (v, cx) => { s.held = v; this.moveSounds(cx); });
+        s.state.on("release", (v) => { s.held = null; if (SOUND?.file === file) playSound(file, v); else HEARD.set(file, v); });
+      }
+      if (s.held == null && at !== s.at) s.state.set_value(s.at = at);
+      if (told !== s.told) { s.told = told; this.redrawRows(s.rows, cx); }
+    }
+  }
+
+  // As in a browser: a button, the time, and a slider; of several each tells its name.
+  players(id, files, t) {
+    const all = files.map((f) => [f, this.sound(f)]).filter(([, a]) => a !== false);
+    return v_flex().gap(8).when(all.length > 0, (el) => el.py(8)).children(all.map(([f, a], k) => {
+      // A slider can't be made while drawing: the next tick does.
+      if (a && !this.sliders.has(a.path)) this.sliders.set(a.path, { long: a.long, rows: new Set(), held: null });
+      const s = a && this.sliders.get(a.path), on = Boolean(a) && SOUND?.file === a.path, at = a ? Math.min(a.long, s.held ?? soundAt(a.path)) : 0;
+      s?.rows.add(this.drawing);
+      return h_flex().w_full().gap(12).items_center()
+        .child(h_flex().flex_none().w(340).max_w_full().h(36).pr(16).items_center().rounded(8).border_1().border_color(t.border).bg(t.raised)
+          .child(div().id(`${id}-${k}-play`).flex_none().size(34).flex().items_center().justify_center().cursor_pointer()
+            .on_click((_e, cx) => { cx.stop_propagation(); if (!a) return; if (on) pauseSound(); else playSound(a.path, soundAt(a.path) >= a.long ? 0 : soundAt(a.path)); this.moveSounds(cx); })
+            .child(svg(`mods/chat/${on ? "pause" : "play"}.svg`).size(14).text_color(a ? t.foreground : t.dim)))
+          .child(div().flex_none().mr(16).text_size(13).text_color(t.dim).child(a ? played(at, a.long) : "0:00"))
+          .when(Boolean(s?.state), (el) => el.child(Slider.new(s.state).flex_1().min_w(0).child(SliderTrack.new(s.state).flex().items_center().h(34).w_full().cursor_pointer()
+            .child(SliderIndicator.new(s.state).relative().w_full().h(4).rounded(2).bg(t.border).range_style((fill) => fill.rounded(2).bg(t.accent))
+              .child(SliderThumb.new(s.state).size(12).rounded(6).bg(t.accent).ml(-6).mt(-4)))))))
+        .when(files.length > 1, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.dim).child(baseName(f))));
+    }));
+  }
+
   diagram(src) {
     const t = theme();
     const name = `mmd-${hash(src + t.background + t.foreground)}`;
@@ -2134,6 +2221,7 @@ export default class Chat extends View {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, none: this.find?.none ?? null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
+      players: [...this.sliders].map(([file, s]) => ({ name: baseName(file), time: played(Math.min(s.long, s.held ?? soundAt(file)), s.long), on: SOUND?.file === file, long: s.long })),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
 
@@ -2292,6 +2380,7 @@ export default class Chat extends View {
         return v_flex().gap(8).children(pieces(row.text, row.images).map((p, j) =>
           p.mermaid != null ? this.mermaidBlock(`${id}-${j}`, p.mermaid, t)
           : p.images ? this.pics(`${id}-${j}`, p.images, t)
+          : p.sounds ? this.players(`${id}-${j}`, p.sounds, t)
           : this.markdown(`${id}-${j}`, p.md)));
     }
   }
