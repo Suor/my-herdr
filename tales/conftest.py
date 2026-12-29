@@ -146,7 +146,7 @@ def chat(harness, tmp_path, request, drawn_at):
     yield make
     for c in made: c.close()
     # Whatever a tale is about, the view never moves by itself.
-    for c in made: assert [(u[1], u[2]["row"], u[3]["row"]) for _, list in moves.events(c.home / "cache/chat/moves") for u in moves.unasked(list)] == []
+    for c in made: assert [(u[1], u[2]["row"], u[3]["row"]) for _, list in moves.events(c.home / "cache/chat/moves", {}) for u in moves.unasked(list)] == []
     # Shots stay for a failed tale, to look at.
     if not getattr(request.node, "failed", False): shutil.rmtree(tmp_path, ignore_errors=True)
 
