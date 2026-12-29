@@ -52,6 +52,8 @@ def unasked(events):
         if not before: continue
         left, left_before = (v["c"] - v["y"] - v["h"] for v in (now, before))
         same = (now["w"], now.get("zoom")) == (before["w"], before.get("zoom"))
+        # From the end, another copy opens at the message come meanwhile.
+        if apart and before.get("stick") and now["own"] > before["own"] and now["row"] == now["own"] and now["share"] < 0.005: continue
         # Followed to one's own message, a view short of it tells that row: its pixels tell it hasn't gone back.
         if before.get("stick") and now.get("stick") and now["first"] == before["first"] and now["y"] >= before["y"] and now["row"] <= before["row"]: continue
         # The rows above may have got other heights: the row read is the place.
