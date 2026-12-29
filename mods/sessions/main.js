@@ -1,11 +1,13 @@
 // Go to a Claude session: an open one is shown, a closed one is resumed in a new tab. Finds by title, last
-// message and folder at once, then by what was said, on this computer and on the connected ones.
+// message, folder and what was said, on this computer and on the connected ones.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { agents, spaces, machines, exec, run, notify, theme, props, closeOverlay, readTextFile, appHome } from "herdr";
 
 const SHOWN = 100;
 const WARN = "#e3814f";
+// What was said, a folder a machine and a file a session: all of it is here, so a search is one quick look.
+const SAID = `${appHome()}/cache/sessions`;
 const GROUPS = ["Open", "Closed", "Open outside Herdr"];
 // {machine: {sessions, running}}, kept between openings and restarts: shown at once, then read anew.
 const known = new Map();
@@ -29,43 +31,61 @@ export default class Sessions extends View {
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Go to a session…" });
     this.input.on("change", (_e, cx) => this.typed(cx));
-    this.input.on("submit", () => this.go(this.rows().find((r) => r.key === this.at) ?? this.rows()[0]));
+    this.input.on("submit", () => { if (this.text === one(this.input.value())) this.enter(); else this.entered = true; });
     this.input.focus();
     for (const { name } of machines()) if (!known.has(name)) try { known.set(name, JSON.parse(localStorage.getItem(`list-${name ?? ""}`)) ?? { sessions: [], running: {} }); } catch {}
-    for (const m of ready()) this.ask(cx, m, "", (got) => { known.set(m, got); localStorage.setItem(`list-${m ?? ""}`, JSON.stringify(got)); });
+    const script = `${appHome()}/mods/sessions/sessions.py`;
+    for (const m of ready()) {
+      this.ask(cx, m, async () => exec("python3", ["-c", await readTextFile(script)], { on: m }), (out) => { known.set(m, JSON.parse(out)); localStorage.setItem(`list-${m ?? ""}`, out); });
+      this.ask(cx, m, () => exec("python3", [script, "fetch", `${SAID}/${m ?? "_"}`, m ?? ""]));
+    }
   }
 
-  // Runs sessions.py there and hands over what it printed.
-  ask(cx, machine, text, then) {
+  // Runs a command about a machine and hands over what it printed.
+  ask(cx, machine, run, then) {
     this.waits++;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("python3", ["-c", await readTextFile(`${appHome()}/mods/sessions/sessions.py`), text], { on: machine });
+        const r = await run();
         if (r.code) throw new Error(r.stderr);
-        then(JSON.parse(r.stdout));
+        then?.(r.stdout);
       } catch (e) { console.error(String(e)); this.off.add(machine); }
       this.waits--;
       cx.notify();
     });
   }
 
+  // The list changes once, when all is found: rows that come later would push those being read.
   typed(cx) {
-    this.text = one(this.input.value());
-    this.at = null; this.said = new Map();
-    this.scroll.scroll_to_item(0);
-    const asked = ++this.asked;
-    if (this.text.length > 2) cx.timer.after(250, (cx) => {
+    const text = one(this.input.value()), asked = ++this.asked;
+    this.entered = false;
+    cx.spawn(async (cx) => {
+      const said = text.length > 2 ? await this.find(text) : new Map();
       if (asked !== this.asked) return;
-      for (const m of ready()) this.ask(cx, m, this.text, (got) => {
-        if (asked !== this.asked) return;
-        // Those found join their groups: the row Enter goes to stays the one it was.
-        this.at ??= this.rows()[0]?.key ?? null;
-        for (const s of got) this.said.set(key(m, s.id), s.said);
-      });
+      this.text = text; this.said = said;
+      // Enter goes to what is found by its name, though one found by what was said may stand above.
+      const rows = this.rows();
+      this.at = (rows.find((r) => r.rank < 2) ?? rows[0])?.key ?? null;
+      this.scroll.scroll_to_item(0);
+      if (this.entered) this.enter();
       cx.notify();
     });
-    cx.notify();
   }
+
+  // {session's key: the words around}
+  async find(text) {
+    const found = new Map(), words = text.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
+    const r = await exec("rg", ["--no-config", "--no-ignore", "-i", "-o", "-m1", "--no-heading", "--no-line-number", "-e", `.{0,40}${words}.{0,160}`, SAID]);
+    if (r.code > 1) console.error(r.stderr);
+    for (const line of r.stdout.split("\n")) {
+      const at = line.indexOf(".txt:"), [machine, id] = line.slice(0, at).split("/").slice(-2), k = key(machine === "_" ? null : machine, id);
+      const said = line.slice(at + 5);
+      if (at > 0 && !found.has(k)) found.set(k, (said.toLowerCase().indexOf(text.toLowerCase()) === 40 ? "…" : "") + said);
+    }
+    return found;
+  }
+
+  enter() { const rows = this.rows(); this.go(rows.find((r) => r.key === this.at) ?? rows[0]); }
 
   // By group, then by where it was found: the title and the place, the last message, what was said. The last active on top.
   rows() {

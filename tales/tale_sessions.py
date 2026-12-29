@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from conftest import MOD, Chat
+from conftest import MOD, Chat, ink
 
 SPACE = {"id": "s1", "index": 1, "name": "proj", "named": True, "folder": "/work/proj", "machine": None, "branch": None, "active": True, "status": "idle", "tabs": []}
 AGENT = {"address": "t7", "pane": "p7", "space": "s1", "space_name": "proj", "tab": "a", "tab_index": 1, "tab_name": "1", "status": "idle", "since": 0, "app": "claude-code",
@@ -84,6 +84,55 @@ def test_a_session_is_found_by_what_was_said(sessions):
     c = sessions()
     c.type("the fence"); c.wait(1500); c.keys("enter")
     assert c.ran[-1][1]["argv"] == ["claude", "--resume", "aa"]
+
+
+def test_what_was_said_is_found_with_no_wait(sessions):
+    sessions.write("aa", "Fix the parser", "Paint the Fence", "thanks")
+    sessions.write("bb", "Draw a map", "please")
+    c = sessions()
+    c.type("the fence"); c.keys("enter")
+    assert [args["argv"][-1] for _, args in c.ran] == ["aa"]
+
+
+def test_the_list_changes_once_when_all_is_found(sessions):
+    sessions.write("aa", "The fence", "please")
+    sessions.write("bb", "Garden", "paint the fence")
+    sessions.write("cc", "A feud", "please")
+    c = sessions()
+    c.type("fe")
+    rows = lambda: c.shot().crop((0, 120, 1520, 1000))
+    whole = rows()
+    c.step("hold", "rg")
+    c.type("nce")
+    held = rows()
+    c.step("hold", None)
+    c.keys("backspace e")
+    # The group's name, a title found, another one and the words said under it.
+    assert (held.tobytes() == whole.tobytes(), len(ink(c.shot(), (30, 60, 700, 490)))) == (True, 4)
+    c.keys("down enter")
+    assert c.ran[-1][1]["argv"] == ["claude", "--resume", "bb"]
+
+
+def test_what_was_said_on_another_computer_is_found(sessions, tmp_path):
+    # Older ones, more together than `hc exec` lets through.
+    for id in "x1", "x2":
+        sessions.write(id, "Long", os.urandom(6 << 20).hex())
+        os.utime(tmp_path / f"person/.claude/projects/x/{id}.jsonl", (1e9, 1e9 + int(id[1])))
+    sessions.write("aa", "Fix the parser", "paint the fence")
+    there = tmp_path / "there"
+    there.mkdir()
+    (tmp_path / "person/.claude").rename(there / ".claude")
+    c = sessions()
+    listed = {"sessions": [{"id": "aa", "cwd": "/far/away", "title": "Fix the parser", "prompt": "", "at": 1e12}], "running": {}}
+    answer = {"code": 0, "stdout": base64.b64encode(json.dumps(listed).encode()).decode(), "stderr": ""}
+    (c.dir / "bin/hc").write_text(f"""#!/bin/bash
+[ "${{@: -2:1}}" = texts ] || {{ echo '{json.dumps(answer)}'; exit; }}
+shift 3; HOME={there} "$@" | head -c 8388608; exit ${{PIPESTATUS[0]}}
+""")
+    c.step("state", "machines", [{"name": None, "layout": "ready"}, {"name": "p1", "layout": "ready"}])
+    c.restart()
+    c.type("fence"); c.keys("enter")
+    assert c.ran[-1:] == [["space.new", {"machine": "p1", "folder": "/far/away", "argv": ["claude", "--resume", "aa"]}]]
 
 
 def test_nothing_is_gone_to_when_nothing_is_found(sessions):

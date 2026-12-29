@@ -1,14 +1,18 @@
-"""What this machine's Claude Code sessions are, as JSON: `sessions.py` lists them, `sessions.py <text>` finds those where it was said."""
+"""What this machine's Claude Code sessions are: `sessions.py` lists them as JSON, `fetch <folder> <machine>` keeps there what was said in them."""
 import glob
+import io
 import json
 import os
 import re
 import subprocess
 import sys
-import time
+import tarfile
+import zlib
 
 HOME = os.path.expanduser("~")
 CACHE = f"{HOME}/.cache/herdr-sessions.json"
+PART = 5 << 20  # `hc exec` cuts what a command prints at 8 MB
+MORE = 3
 EDGE = 65536  # the names are written again and again, the last ones are at the end
 
 
@@ -74,27 +78,46 @@ def said(line):
     return c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if b.get("type") == "text")
 
 
-def find(text, most=40, seconds=8):
-    till = time.time() + seconds
-    needle = json.dumps(text, ensure_ascii=False)[1:-1]
-    paths = [s["path"] for s in sessions()]
-    rg = lambda *args: subprocess.Popen(["rg", "-i", "-F", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if not paths: return []
-    has = set(rg("-l", "-e", needle, "--", *paths).communicate()[0].decode().splitlines())
-    out = []
-    for path in paths:
-        if path not in has: continue
-        if len(out) == most or time.time() > till: break
-        p, at = rg("-N", "-e", needle, "--", path), -1
-        for line in p.stdout:
-            t = " ".join(said(line).split())
-            at = t.lower().find(text.lower())
-            if at >= 0: break
-        p.kill(); p.stdout.close(); p.wait()
-        if at >= 0: out.append({"id": os.path.basename(path)[:-6], "said": ("…" if at > 40 else "") + t[max(0, at - 40):at + 160]})
-    return out
+def texts(since):
+    """What was said in the sessions changed since then, a tar to stdout: a file a session, a line a message.
+    The oldest first, so the next call goes on from there; whether there is more."""
+    out, sent = sys.stdout.buffer, 0
+    with tarfile.open(fileobj=out, mode="w|") as tar:
+        for s in sorted(sessions(), key=lambda s: s["at"]):
+            if s["at"] <= since + 1: continue
+            if sent > PART: return True
+            with open(s["path"], "rb") as f:
+                # Tools' outputs and images are nearly all of it, and are not even parsed.
+                lines = [" ".join(said(l).split()) for l in f if b'"type":"text"' in l or b'"content":"' in l]
+            data = zlib.compress("\n".join(filter(None, lines)).encode(errors="replace"))
+            info = tarfile.TarInfo(s["id"] + ".txt")
+            info.size, info.mtime = len(data), s["at"] / 1000
+            tar.addfile(info, io.BytesIO(data))
+            sent += len(data)
+    return False
+
+
+def fetch(folder, machine):
+    """Brings the texts of a machine, "" for this one, into the folder up to date."""
+    os.makedirs(folder, exist_ok=True)
+    there = ["hc", "exec", "--on", machine] if machine else []
+    code = MORE
+    while code == MORE:
+        since = max((os.stat(f).st_mtime for f in glob.glob(f"{glob.escape(folder)}/*.txt")), default=0) * 1000
+        p = subprocess.Popen([*there, "python3", "-c", open(__file__).read(), "texts", str(since)], stdout=subprocess.PIPE)
+        with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
+            for info in tar:
+                path = f"{folder}/{os.path.basename(info.name)}"
+                # Whole or not at all: a file cut short would pass for the newest.
+                with open(f"{path}.{os.getpid()}", "wb") as f: f.write(zlib.decompress(tar.extractfile(info).read()))
+                os.utime(f.name, (info.mtime, info.mtime))
+                os.replace(f.name, path)
+        code = p.wait()
+    sys.exit(code)
 
 
 if __name__ == "__main__":
-    text = " ".join(sys.argv[1:])
-    print(json.dumps(find(text) if text else {"sessions": [{k: v for k, v in s.items() if k != "path"} for s in sessions()], "running": running()}, ensure_ascii=False))
+    what, *args = sys.argv[1:] or ["list"]
+    if what == "texts": sys.exit(MORE if texts(float(*args)) else 0)
+    elif what == "fetch": fetch(*args)
+    else: print(json.dumps({"sessions": [{k: v for k, v in s.items() if k != "path"} for s in sessions()], "running": running()}, ensure_ascii=False))

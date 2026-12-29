@@ -171,7 +171,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 52. Ctrl+P lists Claude's sessions in groups, each with its name: Open, Closed, Open outside Herdr, the last used on top
     of each, on this computer and on the connected ones. A match in the title or the folder goes before one in the last message. Typing finds them by title, the name given to the tab, last message, folder and machine, all words in any order.
 53. From three letters on it also finds what was said, by the person or Claude, not in a tool's output, and shows
-    the words around. These come last in their groups, and Enter still goes to the row it would before.
+    the words around. These come last in their groups, and Enter goes to a row found by its name before them.
+    All that is found shows at once, as fast as one types, of other machines too: the list never grows by parts. **[t]**
 54. Enter or a click goes to an open one, and resumes a closed one in a new tab of its project's space, on its machine;
     a project with no space gets one. One open outside Herdr is told to be so, never started twice.
 55. Runs by programs (`claude -p`) are not listed. The list is there at once, of other machines and after a restart
