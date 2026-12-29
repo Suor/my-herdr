@@ -295,6 +295,28 @@ def test_rows_above_growing_after_an_update_do_not_move_what_is_read(chat, tmp_p
     assert (seen, c.probe()["scroll"]["c"] > tall + 20) == ({before}, True)
 
 
+def test_images_slow_to_come_to_rows_above_do_not_move_what_is_read(chat, tmp_path):
+    files = [tmp_path / f"shot{k}.png" for k in range(60)]
+    for f in files: Image.new("RGB", (600, 800), "#336699").save(f)
+    c = chat(session([r for f in files for r in user("and?") + say(f"The shot is `{f}`.")] + long(180), done()))
+    c.wait(1500)
+    drawn = c.probe()["first"]
+    # Longer than herdr-app itself holds a place after a jump.
+    (c.dir / "bin/identify").write_text(f'#!/bin/sh\nmkdir {tmp_path}/slow 2>/dev/null && sleep 3.2\nexec /usr/bin/identify "$@"\n')
+    (c.dir / "bin/identify").chmod(0o755)
+    # Up to where the rows above are drawn, and their images are looked for.
+    for _ in range(60):
+        c.step("wheel", 300, 300, 2500 * c.zoom)
+        c.step("wait", 32)
+        if c.probe()["first"] < drawn: break
+    seen, tall = set(), []
+    for _ in range(60):
+        c.step("wait", 16)
+        seen.add(read(c))
+        tall.append(c.probe()["scroll"]["c"])
+    assert (len(seen), tall[-1] > tall[0] + 500) == (1, True)
+
+
 @pytest.mark.parametrize("new", [0, 40])
 def test_a_mod_reload_of_a_chat_not_on_screen_keeps_its_place(chat, new):
     c = chat(of_long_answers(), pane="p1")
