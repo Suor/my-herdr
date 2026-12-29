@@ -1,4 +1,6 @@
 """Showing the session: ../FEATURES.md 8–16."""
+import os
+
 import pytest
 from PIL import Image
 
@@ -108,6 +110,23 @@ def test_an_image_the_answer_names_shows_there_only(chat):
     # The tool calls are one line again.
     lines = text_tops(img)
     assert [y < box[1] for y in lines] == [True, True]
+
+
+def test_an_image_on_another_machine_comes_whatever_its_size(chat, tmp_path):
+    (tmp_path / "there").mkdir()
+    # Past 8 MB in base64, as noise doesn't shrink.
+    Image.frombytes("RGB", (1600, 1500), os.urandom(1600 * 1500 * 3)).save(tmp_path / "there/noise.png")
+    c = chat(session(say("Look at `/far/noise.png`."), done()), machine="p1")
+    (c.dir / "bin/hc").write_text(f"""#!/bin/bash
+# The wait for new lines would hold all the rest.
+[ "$1 $2" = "exec --on" ] && [ "$4" != --timeout ] || exit 0
+shift 3
+exec "${{@//\\/far\\//{tmp_path}/there/}}"
+""")
+    for _ in range(100):
+        if len(set(c.shot().crop((200, 200, 500, 500)).get_flattened_data())) > 1000: break
+        c.wait(100)
+    else: raise TimeoutError("no image")
 
 
 def test_a_small_image_is_not_stretched(chat):

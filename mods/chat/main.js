@@ -366,6 +366,12 @@ async function locate(machine, abs, cwd) {
   return r?.stdout || null;
 }
 
+// Copies a file of another machine here, past the mod: what a command tells it is cut at 8 MB.
+async function fetchFile(machine, abs, cwd, file) {
+  const r = await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3"', "_", machine, await locate(machine, abs, cwd) ?? abs, file]);
+  if (r.code !== 0) throw new Error(r.stderr);
+}
+
 // A bare fence that never closes is a stray closer, as after ```bash nested in ```markdown with three backticks
 // each: it would turn the rest of the message into code.
 function dropStrayFence(md) {
@@ -1192,7 +1198,7 @@ export default class Chat extends View {
   // Only what the chat shows comes over: images (most of the bytes) are fetched when drawn.
   // A transcript file shown with no terminal behind it, for looking at the chat headless.
   preview(path, cx) {
-    this.session = { path, terminal: props().terminal, cwd: props().cwd ?? home(), machine: null, size: 0 };
+    this.session = { path, terminal: props().terminal, cwd: props().cwd ?? home(), machine: props().machine ?? null, size: 0 };
     LAST.set(this.session.terminal, this);
     this.stick = true;
     this.follow(this.session, cx);
@@ -2131,9 +2137,8 @@ export default class Chat extends View {
       if (r.code !== 0) {
         // A session on another machine names files there.
         const m = this.session?.machine;
-        const got = m && await exec("hc", ["exec", "--on", m, "base64", "-w0", (await locate(m, abs, this.session.cwd) ?? abs)]);
-        if (!got || got.code !== 0) throw new Error(r.stderr);
-        await writeFile(`${CACHE}/${name}`, Buffer.from(got.stdout, "base64"));
+        if (!m) throw new Error(r.stderr);
+        await fetchFile(m, abs, this.session.cwd, `${CACHE}/${name}`);
       }
       return `cache/chat/${name}`;
     });
@@ -2146,8 +2151,7 @@ export default class Chat extends View {
       const here = await locate(null, abs, cwd);
       if (here || !m) return here ?? abs;
       const file = `${CACHE}/sound-${hash(abs)}${abs.slice(abs.lastIndexOf("."))}`;
-      const got = await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3"', "_", m, await locate(m, abs, cwd) ?? abs, file]);
-      if (got.code !== 0) throw new Error(got.stderr);
+      await fetchFile(m, abs, cwd, file);
       return file;
     }, async (file) => {
       const r = await exec("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]);
