@@ -1059,8 +1059,15 @@ export default class Chat extends View {
       const late = ++laid > 5 && Date.now() > until;
       const k = this.drawn().indexOf(view.row), moved = k >= 0 && view.place?.[1] && view.place[1][0] !== k;
       const place = moved ? [[0, 0], [k, view.place[1][1]], ...view.place.slice(2)] : view.place;
-      if (w !== view.w || moved || byRow) {
+      if (w !== view.w || moved || byRow || this.toOwn != null) {
         this.minH = null; this.restore = { y: 0, h: 0, row: view.row };
+        // A message of one's own come meanwhile is where it opens: the end, or the old place, would flash by.
+        if (this.toOwn != null && this.scroll.go_to_place && (this.brought?.row !== this.toOwn || !this.atBottom())) {
+          if (!this.settled() || this.drawn()[this.scroll.place?.()?.[1]?.[0]] !== this.toOwn) this.brought = null;
+          this.pageToOwn(cx);
+          if (this.toOwn == null || late) { this.restore = null; task.cancel(); }
+          return;
+        }
         if (!place || !this.scroll.go_to_place) this.stick = true;
         else if (!this.stick) this.scroll.go_to_place(place);
         // Seen only once there: a frame of the top would flash by.
@@ -1279,6 +1286,8 @@ export default class Chat extends View {
     const to = more && pos.own != null ? this.rows.findIndex((r, i) => i >= pos.own && r.kind === "user") : -1;
     if (to >= 0) Object.assign(pos, { row: to, place: [[0, 0], [-1, 0]] });
     if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = to >= 0 ? null : pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; if (pos.row != null && this.crowded()) this.drawAround(pos.row); this.syncViews(cx); this.hold({ ...pos, more }, cx); }
+    // Never drawn, it would open at the very start for a frame.
+    if (this.toOwn != null && !this.restore && !this.scroll.viewport_size().height) this.hold({ y: 0, h: 0, c: 0, row: this.toOwn, more: true }, cx);
     cx.notify();
   }
 
@@ -2233,7 +2242,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), restoring: Boolean(this.restore), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, none: this.find?.none ?? null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       players: [...this.sliders].map(([file, s]) => ({ name: baseName(file), time: played(Math.min(s.long, s.held ?? soundAt(file)), s.long), on: SOUND?.file === file, long: s.long })),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };

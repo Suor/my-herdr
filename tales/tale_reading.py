@@ -272,6 +272,31 @@ def test_scrolled_past_a_message_while_its_answer_lands_one_is_not_taken_back_to
     assert (seen, read(c)) == ([True, True], before)
 
 
+@pytest.mark.parametrize("how", ["copy", "restart"])
+@pytest.mark.parametrize("size", [1, 900])
+def test_opened_after_a_message_and_its_answer_it_is_there_from_the_first_frame(chat, how, size):
+    c = chat(session(long(), done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    away(c)
+    c.step(how, "hide")
+    c.wait(500)
+    mine = c.probe()["rows"]
+    c.append(user("go") + say("a step"))
+    c.wait(500)
+    c.append(say("more " * size) + done())
+    c.wait(500)
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.step("show")
+    seen = []
+    for _ in range(80):
+        c.step("wait", 16)
+        p = c.probe()
+        if p["place"] and not p["restoring"]: seen.append(read(c) if size > 1 else round(p["scroll"]["c"] - p["scroll"]["y"] - p["scroll"]["h"]))
+    assert (len(seen) > 40, set(seen)) == (True, {(mine, 0) if size > 1 else 0})
+
+
 def test_rows_above_growing_after_an_update_do_not_move_what_is_read(chat, tmp_path):
     files = [tmp_path / f"shot{k}.png" for k in range(4)]
     for f in files: Image.new("RGB", (800, 600), "#336699").save(f)
