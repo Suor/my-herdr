@@ -250,6 +250,7 @@ def test_a_session_with_no_messages_yet_shows_its_first(codex):
     c = codex()
     c.server.replies["thread/resume"] = {"error": {"code": 1, "message": "no rollout found for thread id A"}}
     c.restart()
+    until(c, lambda: c.probe()["note"] == "No messages yet", "not told")
     c.type("first")
     c.keys("enter")
     until(c, lambda: c.server.calls("turn/start"), "not sent")
@@ -312,6 +313,7 @@ def test_without_a_server_it_tells_how_to_get_one(chat):
     c.step("state", "focused", {"pane": "p1", "tab": "a"})
     (c.dir / "bin/hc").write_text('#!/bin/sh\necho \'{"title":"","foreground":{"name":"codex","pid":999999999}}\'\n')
     until(c, lambda: c.probe()["ask"], "no card")
+    assert c.probe()["note"] == "Not connected"
     c.keys("enter")
     assert until(c, lambda: [a for n, a in c.ran if n == "pane.view"], "terminal not shown") == [{"pane": "p1", "mod": "chat"}]
 

@@ -8,6 +8,7 @@ import { writeFile, readFile, readdir, unlink, mkdir, exists } from "fs/promises
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
 import { Codex, COMMANDS, NO_SERVER, QUIET, SOCKET, TERMINAL, codexBox, proxy } from "./codex.js";
+import { AGY_COMMANDS, AGY_RECORDS, AGY_SKILLS, JOURNAL, agyAsk } from "./agy.js";
 
 // Rows drawn, newest back: a row weighs 1 and each diff line 1 more, as each costs a frame's script about a row's time.
 const DRAWN = 350;
@@ -37,6 +38,8 @@ def images(c):
     for b in c if isinstance(c, list) else []:
         if b.get("type") == "image": yield b
         elif b.get("type") == "tool_result": yield from (x for x in images(b.get("content")) if x.get("type") == "image")
+if mode == "image" and sys.argv[4].startswith("/"):
+    with open(sys.argv[4], "rb") as p: sys.exit(print(base64.b64encode(p.read()).decode()))
 f = open(path, "rb")
 if mode == "image":
     f.seek(start)
@@ -102,15 +105,22 @@ def slim(o, off):
     if isinstance(r, dict) and isinstance(r.get("bashEditDiff"), dict):
         s["toolUseResult"] = {"bashEditDiff": {"files": r["bashEditDiff"].get("files") or []}}
     return s
+records = lambda o, off: [slim(o, off)]
 total = f.seek(0, 2)
+if "/.system_generated/" in path:
+    ${AGY_RECORDS.replaceAll("\n", "\n    ")}
+    records = lambda o, off: agy(o, True)
+    f.seek(0)
+    while f.tell() < start: agy(json.loads(f.readline()), False)
 f.seek(start)
 at, out, size = start, [], 0
 for line in f:
     if not line.endswith(b"\\n") or size > 4 << 20: break
-    try: o = slim(json.loads(line), at)
-    except ValueError: o = None
+    try: got = records(json.loads(line), at)
+    except ValueError: got = []
     at += len(line)
-    if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
+    for o in got:
+        if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
 sys.stdout.buffer.write(("%d %d\\n" % (at, total) + "\\n".join(out)).encode())
 `;
 const transcript = (machine, args, opts) => machine ? exec("hc", ["exec", "--on", machine, "python3", "-c", TRANSCRIPT, ...args], opts) : exec("python3", ["-c", TRANSCRIPT, ...args], opts);
@@ -134,13 +144,25 @@ function remoteWatch(s) {
   return p;
 }
 
+const NEW = "No messages yet";
+// The last thing a program that failed has said; hc says it in JSON.
+function why(r) {
+  const last = (r.stderr || r.stdout || "").trim().split("\n").at(-1);
+  try { return JSON.parse(last).error.message; } catch { return last || "no answer"; }
+}
+
+// What to read, or, with nothing to read yet, a note telling why.
 async function sessionOf(terminal) {
-  const got = JSON.parse((await hc(["get", terminal, "--json"])).stdout);
+  const r0 = await hc(["get", terminal, "--json"]);
+  if (r0.code !== 0) throw new Error(why(r0));
+  const got = JSON.parse(r0.stdout);
   if (got.foreground?.name === "codex") return codexOf(terminal, got.foreground.pid, got.title);
+  if (got.foreground?.name === "agy") return agyOf(terminal, got.foreground);
   const pid = got.foreground?.name === "claude" ? got.foreground.pid : null;
-  if (!pid) return null;
+  if (!pid) return { note: "Waiting for Claude, Codex or Antigravity to start here" };
   const machine = machineOf(terminal);
   const r = await sh(machine, `
+    exec 2>/dev/null
     cfg=$(tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
     cfg=\${cfg:-$HOME/.claude}
     # The first match: formerNames repeats old session ids after it.
@@ -150,14 +172,21 @@ async function sessionOf(terminal) {
     f=$(ls "$cfg"/projects/*/"$id".jsonl 2>/dev/null | head -1)
     [ -n "$f" ] && printf '%s\\n%s\\n' "$f" "$cwd"`, [String(pid)]);
   const [path, cwd] = r.stdout.split("\n");
-  return path ? { path, cwd, machine } : null;
+  if (!path && r.stderr.trim()) throw new Error(why(r));
+  return path ? { path, cwd, machine } : { note: NEW };
+}
+
+async function agyOf(terminal, { pid, cwd }) {
+  const machine = machineOf(terminal), r = await sh(machine, JOURNAL, [String(pid)]), path = r.stdout.trim();
+  if (r.code !== 0) throw new Error(why(r));
+  return { agent: "agy", cwd, machine, ...(path ? { path } : { note: NEW }) };
 }
 
 // Codex is told of by its server; one started without it has none.
 async function codexOf(terminal, pid, title) {
   const machine = machineOf(terminal), path = `codex:${machine ?? ""}:${pid}`;
   const [sock, cwd] = (await sh(machine, SOCKET, [String(pid)])).stdout.split("\n");
-  if (!sock) return { agent: "codex", path, machine, title, command: null };
+  if (!sock) return { agent: "codex", path, machine, title, command: null, note: "Not connected" };
   const target = machine && JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find((m) => m.name === machine)?.target;
   if (machine && !target) throw new Error(`no ssh address for ${machine}`);
   return { agent: "codex", path, cwd, machine, title, command: proxy(sock, target) };
@@ -220,7 +249,7 @@ function editLines({ hunks, content }, full) {
   if (content != null) return cut(content.split("\n").map((text, i) => ({ kind: " ", n: i + 1, text })), WROTE);
   return cut(hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
-    const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
+    const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: h.newStart == null ? null : l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
     // Removed lines and the added ones right after them pair up in order, to mark the words that changed.
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].kind !== "-" || lines[i - 1]?.kind === "-") continue;
@@ -542,7 +571,9 @@ function promptBox(terminal, { from, texts } = lastRows(terminal, 100) ?? {}) {
   const rules = texts.flatMap((s, i) => /^─{8,}$/.test(s) ? [i] : []);
   if (rules.length < 2) return null;
   const [a, b] = rules.slice(-2);
-  if (!texts[a + 1]?.startsWith("❯")) return null;
+  // Antigravity marks its prompt as it does a message said and a dialog's option: the box is as wide as the screen, with a status line under it.
+  const agy = texts[a + 1]?.startsWith(">") && texts[a].length === texts[b].length && texts.slice(b + 1).filter((s) => s.trim()).length < 3;
+  if (!agy && !texts[a + 1]?.startsWith("❯")) return null;
   const rows = terminalRows(terminal, from + a, b - a).rows;
   // Without faint marks a hint can't be told from a draft: the draft then stays in Claude's prompt.
   if (rows[1].cells[0]?.faint === undefined) return null;
@@ -560,6 +591,8 @@ function promptBox(terminal, { from, texts } = lastRows(terminal, 100) ?? {}) {
     lines.push({ row: from + a + i, at: draft.length, cells });
     draft += text;
   }
+  // Its hint isn't faint, only gray.
+  if (agy && /\(shift\+tab to cycle\)$/.test(draft)) draft = "";
   return { draft, lines };
 }
 
@@ -662,7 +695,7 @@ function paneNow(id) {
   if (!(Date.now() - was?.at < 100)) seen.set(id, was = { at: Date.now(), pane: !id ? null : herdr.pane ? herdr.pane(id) : panes().find((p) => p.pane === id) });
   return was.pane;
 }
-const agentIn = (p) => p?.program?.key ? ["claude", "codex"].find((k) => k === p.program.key) : { "claude-code": "claude", codex: "codex" }[p?.app];
+const agentIn = (p) => p?.program?.key ? ["claude", "codex", "antigravity"].find((k) => k === p.program.key) : { "claude-code": "claude", codex: "codex", antigravity: "antigravity" }[p?.app];
 
 const QUIT_MS = 1500;
 
@@ -735,6 +768,7 @@ workflows Watch, pause or resume workflows`.split("\n").map((l) => {
   },
 };
 SLASH.codex = { terminal: COMMANDS };
+SLASH.agy = { ...AGY_SKILLS, terminal: AGY_COMMANDS };
 const DRAFTS = "drafts";
 // transcript:line offset,index of a dropped image → its file name, which Claude's transcript doesn't keep.
 const NAMES = "image-names";
@@ -794,7 +828,7 @@ export default class Chat extends View {
     this.bar = cx.new(Bar, { chat: this });
     this.over = cx.new(Asked, { chat: this });
     this.askFocus = cx.focus_handle();
-    this.input = TextareaState.new({ placeholder: `Message${{ claude: " Claude", codex: " Codex" }[agentIn(panes().find((p) => p.pane === props()?.pane))] ?? ""}…` });
+    this.input = TextareaState.new({ placeholder: `Message${{ claude: " Claude", codex: " Codex", antigravity: " Antigravity" }[agentIn(panes().find((p) => p.pane === props()?.pane))] ?? ""}…` });
     this.input.set_auto_grow(1, 8);
     // The thumbnails over the input follow its tokens: one deleted takes its image away.
     this.input.on("change", (_e, cx) => {
@@ -931,10 +965,11 @@ export default class Chat extends View {
       if (agentIn(p)) this.away = 0;
       else if (viewed && (this.away ??= p.program?.key ? -13 : null) != null && (this.away += ticks) >= 7 && this.away - ticks < 7 && this.session) run("pane.view", { pane, mod: "chat" });
       if (status !== this.status) { this.status = status; cx.notify(); }
+      if (this.session?.agent === "agy" && this.told !== `${status} ${p?.title}`) { this.told = `${status} ${p?.title}`; this.recheck(cx); }
       // A command may start no turn.
       if (this.starting && (status === "working" || Date.now() - this.starting > 3000)) { this.starting = null; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
-      const ask = !terminal || !viewed || !this.shown() ? null : this.session?.agent === "codex" ? this.codexAsk(status) : status === "blocked" || this.ask ? askBox(terminal, status === "blocked") : null;
+      const ask = !terminal || !viewed || !this.shown() ? null : this.session?.agent === "codex" ? this.codexAsk(status) : this.session?.agent === "agy" ? (status === "blocked" ? agyAsk(lastRows(terminal, 100)?.texts ?? []) : null) : status === "blocked" || this.ask ? askBox(terminal, status === "blocked") : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
         // A dialog takes the keyboard while the input is hidden; its end, or its "Type something" option, gives it back.
         const mine = focused()?.pane === pane;
@@ -961,7 +996,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating", "note"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -1120,21 +1155,28 @@ export default class Chat extends View {
   attach(terminal, cx) {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
-    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = this.found = null;
+    this.rows = []; this.pending = []; this.error = this.note = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = this.found = null;
     this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
     LAST.set(terminal, this);
     const mine = this.session;
     cx.spawn(async (cx) => {
-      // A new session has no transcript until its first message: the chat waits for it as it is, empty.
-      let s;
-      while (this.session === mine && !(s = await sessionOf(terminal).catch(() => null))) await cx.sleep(1000);
-      if (this.session !== mine) return;
-      Object.assign(mine, s, { size: 0 });
+      // A new session has no transcript until its first message.
+      while (!mine.path) {
+        const s = await sessionOf(terminal).catch((e) => ({ note: `The session can't be reached: ${e.message}` }));
+        if (this.session !== mine) return;
+        Object.assign(mine, s, { size: 0 });
+        this.tell(s.note ?? null, cx);
+        if (!mine.path) await cx.sleep(1000);
+        if (this.session !== mine) return;
+      }
       this.follow(mine, cx);
     });
   }
+
+  // What an empty chat says; null while it is loading.
+  tell(note, cx) { if (note !== this.note) { this.note = note; cx.notify(); } }
 
   // Reads the transcript as it grows.
   follow(mine, cx) {
@@ -1152,9 +1194,9 @@ export default class Chat extends View {
           // Told of no file, the watch failed, as with too many of them on that machine: at once again it would spin.
           if (mine.machine && !changed[0]) await cx.sleep(1000);
           // /clear starts a new jsonl in the same folder: look the session up again
-          if (live() && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
+          if (live() && !mine.agent && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
             const again = await sessionOf(terminal).catch(() => null);
-            if (again && again.path !== mine.path && live()) { this.attach(null, cx); this.attach(terminal, cx); return; }
+            if (again?.path && again.path !== mine.path && live()) { this.attach(null, cx); this.attach(terminal, cx); return; }
           }
         } catch (e) {
           // A failed read must not end the reading: it goes on, and the log tells why it stopped.
@@ -1162,6 +1204,16 @@ export default class Chat extends View {
           await cx.sleep(1000);
         }
       }
+    });
+  }
+
+  // Antigravity goes to another conversation, new or resumed, with no trace in the journal's folder: only its title tells.
+  recheck(cx) {
+    const mine = this.session;
+    cx.spawn(async (cx) => {
+      let now;
+      while (this.session === mine && !now) { await cx.sleep(1000); now = await sessionOf(mine.terminal).catch(() => null); }
+      if (this.session === mine && mine.path && now?.agent === "agy" && now.path !== mine.path) { this.attach(null, cx); this.attach(mine.terminal, cx); }
     });
   }
 
@@ -1192,7 +1244,7 @@ export default class Chat extends View {
         } finally { ping.cancel(); c.close(); }
         // Codex may have been started again, with another server. One that can't be reached at all is asked ever less often.
         let now;
-        while (live() && !now) { await cx.sleep(pause); now = await sessionOf(terminal).catch(() => null); }
+        while (live() && !now?.path) { await cx.sleep(pause); now = await sessionOf(terminal).catch(() => null); }
         pause = Math.min(2 * pause, 30000);
         if (live() && (now.path !== mine.path || !now.command)) return again(cx);
       }
@@ -1202,6 +1254,7 @@ export default class Chat extends View {
   takeCodex(s, e, cx) {
     const before = this.rows.length, unanswered = this.unanswered(), rows = s.codex.fresh(e);
     this.rows.idle = !s.codex.turn;
+    this.note = NEW;
     for (const r of rows) {
       const last = this.rows.at(-1);
       if (r.kind === "tools" && last?.kind === "tools") last.names.push(...r.names);
@@ -1237,13 +1290,15 @@ export default class Chat extends View {
     let at = from, total;
     do {
       const r = await transcript(s.machine, ["rows", s.path, String(at)], { timeout: 60000 });
-      if (this.session !== s || s.size !== from || r.code !== 0) return;
+      if (this.session !== s || s.size !== from) return;
+      if (r.code !== 0) return this.tell(`The session can't be read: ${why(r)}`, cx);
       const [head, ...part] = r.stdout.split("\n"), was = at;
       [at, total] = head.split(" ").map(Number);
       if (total < from) { s.size = 0; this.rows = []; return this.read(s, cx); }
       if (at === was) break;
       for (const line of part) lines.push(line);
     } while (at < total);
+    this.tell(NEW, cx);
     if (at === from) return;
     s.size = at;
     // The answer may come whole, with the end of its turn.
@@ -1852,7 +1907,7 @@ export default class Chat extends View {
   }
 
   // Claude's dialog takes free text on its "Type something" option.
-  typing() { return /^type something/i.test(this.ask?.options[this.ask.current]?.label ?? ""); }
+  typing() { return /^(type something|write-in)/i.test(this.ask?.options[this.ask.current]?.label ?? ""); }
 
   send(cx) {
     const text = this.input.value().trim();
@@ -1861,6 +1916,8 @@ export default class Chat extends View {
     if (!text || !t || this.popping) return;
     if (this.typing()) {
       if (this.session.agent === "codex") { this.session.codex.answer(this.ask.current, text); this.input.set_value(""); return; }
+      // Antigravity opens the line to write in only by Enter.
+      if (this.session.agent === "agy" && !this.ask.tail.some((s) => s.startsWith("Your answer:"))) run("terminal.send_key", { terminal: t, keys: "enter" });
       run("terminal.paste", { terminal: t, text });
       run("terminal.send_key", { terminal: t, keys: "enter" });
       this.input.set_value("");
@@ -1885,7 +1942,7 @@ export default class Chat extends View {
     // hc holds a message while it counts a draft, and a draft taken from the prompt it still counts: Ctrl-U ends that.
     if (promptBox(t)?.draft === "") this.key("ctrl-u");
     cx.spawn(async (cx) => {
-      const r = this.session?.agent === "codex" ? await this.sendCodex(t, content.text, images).catch((e) => ({ code: 1, stderr: e.message })) : images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
+      const r = this.session?.agent ? await this.sendOther(t, content.text, images).catch((e) => ({ code: 1, stderr: e.message })) : images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
         : await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]).catch((e) => ({ code: 1, stderr: String(e) }));
       if (r.code !== 0) { this.pending.splice(this.pending.indexOf(text), 1); this.input.set_value(text); notify({ title: "Not sent", body: r.stderr || r.stdout, level: "error" }); cx.notify(); }
     });
@@ -1927,11 +1984,13 @@ export default class Chat extends View {
     return { code: 0 };
   }
 
-  async sendCodex(t, text, images) {
+  // To Codex or Antigravity.
+  async sendOther(t, text, images) {
+    const send = (text) => exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]);
     const s = this.session, name = text.trim().match(SLASH_RE)?.[0].slice(1), paths = [];
     // Its commands are its terminal's; one that answers there is gone on with there.
-    if (name && this.commands().some((c) => c.name === name || c.aliases?.includes(name))) {
-      const r = await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text.trim()]);
+    if (name && this.commands().some((c) => !c.prompt && (c.name === name || c.aliases?.includes(name)))) {
+      const r = await send(text.trim());
       if (r.code === 0) { this.pending.splice(this.pending.indexOf(text.trim()), 1); if (!QUIET.includes(name)) this.showTerminal(); }
       return r;
     }
@@ -1939,8 +1998,11 @@ export default class Chat extends View {
       const put = s.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
       if (put && put.code !== 0) return put;
       const path = put ? JSON.parse(put.stdout).path : a.file;
-      if (a.n) paths.unshift(path); else text = text.slice(0, range.start) + quoted(path) + text.slice(range.end);
+      // Antigravity takes an image in by its path after an @.
+      if (a.n && s.agent === "codex") paths.unshift(path);
+      else text = text.slice(0, range.start) + (a.n && quoted(path) === path ? "@" : "") + quoted(path) + text.slice(range.end);
     }
+    if (s.agent === "agy") return send(text.trim());
     if (!s.codex) throw new Error("Codex isn't connected yet");
     await s.codex.send(text.trim(), paths);
     return { code: 0 };
@@ -2063,7 +2125,8 @@ export default class Chat extends View {
     const terminal = props()?.terminal;
     const d = i - this.ask.current;
     for (let k = 0; k < Math.abs(d); k++) run("terminal.send_key", { terminal, keys: d > 0 ? "down" : "up" });
-    run("terminal.send_key", { terminal, keys: "enter" });
+    // Enter would answer a question with several to choose, its options taken or not.
+    run("terminal.send_key", { terminal, keys: this.session?.agent === "agy" && /^\[.\] /.test(this.ask.options[i].label) ? "space" : "enter" });
   }
 
   // What comes after an await has no `cx` to draw by: the next tick does.
@@ -2267,7 +2330,7 @@ export default class Chat extends View {
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
     return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), restoring: Boolean(this.restore), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
-      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, none: this.find?.none ?? null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
+      scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, none: this.find?.none ?? null, note: this.error ?? this.note ?? null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       players: [...this.sliders].map(([file, s]) => ({ name: baseName(file), time: played(Math.min(s.long, s.held ?? soundAt(file)), s.long), on: SOUND?.file === file, long: s.long })),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
   }
@@ -2597,9 +2660,9 @@ export default class Chat extends View {
     this.frames = (this.frames ?? 0) + 1;
     this.drawnAt = Date.now();
     this.first = this.firstDrawn();
-    const rows = this.rows.slice(this.first);
-    const empty = !this.session ? "No terminal here"
-      : this.error ?? (!rows.length ? "…" : null);
+    const rows = this.rows.slice(this.first), none = !rows.length && !this.pending.length;
+    const loading = none && this.session && !this.error && !this.note;
+    const empty = !this.session ? "No terminal here" : this.error ?? (none ? this.note ?? "Loading…" : null);
     const anchor = this.restore ?? this.target;
     const busy = ((this.status === "working" || this.starting) && !this.rows.idle) || this.pending.length > 0;
     return v_flex().id("chat").key_context((this.upTakes = this.canUnqueue()) ? "Chat Unqueue" : "Chat").track_focus(this.focus).size_full()
@@ -2631,7 +2694,8 @@ export default class Chat extends View {
         .on_mouse_down(b, (e) => this.log("mouse", `${b} down ${Math.round(e.position.x)},${Math.round(e.position.y)}`))
         .on_mouse_up(b, (e) => this.log("mouse", `${b} up ${Math.round(e.position.x)},${Math.round(e.position.y)}`)), el))
       .child(empty
-        ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
+        ? h_flex().id("empty").flex_1().px(24).gap(8).justify_center().text_color(t.dim)
+          .when(Boolean(loading), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child(div().min_w(0).child(empty))
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
           .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
@@ -2714,7 +2778,7 @@ export default class Chat extends View {
     readFile(file, "utf8").then((text) => { if (!fresh) set(JSON.parse(text)); }).catch(() => {});
     sh(s?.machine, src.ask, [s?.cwd ?? home()], { timeout: 30000 }).then((r) => {
       const list = src.read(r.stdout ?? "")?.filter((c) => !c.name.startsWith("__"))
-        .map(({ name, aliases, description }) => ({ name, aliases, description: (description ?? "").split("\n")[0].slice(0, 200) }));
+        .map(({ name, aliases, description, prompt }) => ({ name, aliases, prompt, description: (description ?? "").split("\n")[0].slice(0, 200) }));
       if (!list?.length) return;
       fresh = true; set(list);
       return writeFile(file, JSON.stringify(list));

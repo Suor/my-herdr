@@ -12,7 +12,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 1. A pane is shown as its terminal or as a chat; nothing else changes. No extra panes, no stack: splits, tabs,
    workspaces and moves work as for any pane, each pane independently. **[t]**
 2. Ctrl-Shift-Space switches the focused pane between the two. New panes and tabs open as terminals. **[t]**
-3. Only a pane running Claude or Codex can be a chat; when it exits (two Ctrl-D too), the pane goes back to the terminal.
+3. Only a pane running Claude, Codex or Antigravity can be a chat; when it exits (two Ctrl-D too), the pane goes back to the terminal.
 4. The pane's header shows `<session title> - claude`, then the folder and the branch, and the chat/terminal state
    on the right, dropped when there is no room for it. **[t]**
 5. Keys the chat doesn't use itself go to Herdr as in a terminal pane (Alt+Shift+Up/Down, Alt+1…). **[t]**
@@ -52,7 +52,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 14. `!cmd` shows as the person's message and its output as a block, syntax-colored when the command tells the
     format (`cat Makefile`, a `#!` line, `git diff`).
 15. A message sent from the chat shows at once, dimmed, where Claude will take it in (the terminal's order), until
-    it lands; `Working…` shows while Claude works, also after a switch.
+    it lands; `Working…` shows while Claude works, also after a switch. The first one of a session does too. **[t]**
 16. Messages Claude's background agents exchange are not shown; every edit of the main session is.
 
 ## Edits (`mods/chat`, herdr-app's editor)
@@ -158,6 +158,15 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     - `/new`, `/resume` and the like in the terminal take the chat along.
     - A command that opens a menu goes to the terminal, which shows at once.
     - What only the terminal can answer, or a Codex with no server, shows as a card with a button to the terminal.
+
+## Antigravity (`mods/chat/agy.js`)
+
+58. Antigravity's pane is a chat too, on this machine or another, started in any way: read from its journal, answered
+    and written to through its terminal. **[t]**
+    - Its questions and permissions are cards, with "Write-in..." taking a text and `[ ]` marked by a click.
+    - `/clear`, `/resume` and the like in the terminal take the chat along.
+    - A command goes to the terminal, which shows at once; a skill or a prompt of its own (`/plan`) is a message.
+59. A chat with nothing to show tells why: "Loading…" with a spinner, "No messages yet", or what went wrong. **[t]**
 
 ## The image viewer (`mods/chat-image`)
 
