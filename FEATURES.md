@@ -110,6 +110,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     instant as the terminal. **[t]** for switches.
     Only the reader moves it, or a message of one's own sent at the end, followed to the top (30), also after a restart. **[t]**
     Claude stopping and going on moves nothing either: "Working…" has its room at the end always. **[t]**
+    As a followed answer comes, a message still waiting under it and "Working…" stay where they are in every frame. **[t]**
     About to be replaced by a newer mod, it says "Updating…" over the input. **[t]**
 34. Zooming the window or narrowing the pane reflows without lag; in the same frame a chat at the end stays at the
     end, and one scrolled up keeps what is at its top there; bubbles take the new width both ways.

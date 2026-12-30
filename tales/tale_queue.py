@@ -1,4 +1,6 @@
 """Taking queued messages back: ../FEATURES.md 51."""
+import json
+
 import pytest
 from PIL import Image
 from records import *
@@ -25,6 +27,29 @@ def send(c, *texts):
 
 
 def keys(c): return [a["keys"] for name, a in c.ran if name == "terminal.send_key"]
+
+
+def ends(c, act):
+    """How far below the view the chat ends, each time it was on another place or height since `act`."""
+    logs = c.home / "cache/chat/moves"
+    def views(): return [e[2] for f in sorted(logs.glob("*.jsonl")) for e in map(json.loads, f.read_text().splitlines()) if e[1] == "view"]
+    c.wait(1500)
+    n = len(views())
+    act()
+    c.wait(2500)
+    return [(round(v["c"] - v["y"] - v["h"]), v["rows"], v["pending"]) for v in views()[n:]]
+
+
+@pytest.mark.parametrize("over", [False, True], ids=["same", "taken over"])
+def test_a_waiting_message_stays_where_it_is_as_the_answer_grows_over_it(chat, over):
+    c = working(chat)
+    c.append([r for i in range(20) for r in say(f"text {i} " * 60)])
+    c.wait(500)
+    c.keys("ctrl-end")
+    sent = ends(c, lambda: send(c, "is it usable by others?"))
+    if over: c.step("copy")
+    came = ends(c, lambda: c.append(say("Before that I check what a stranger sees. " * 4) + tools("Bash", "Bash", "Bash")))
+    assert ({v[0] for v in sent}, {v[0] for v in came}, came[-1][1:]) == ({0}, {0}, (24, 1))
 
 
 def test_up_takes_all_queued_messages_back(chat):

@@ -38,10 +38,17 @@ def events(dir, read):
 def unasked(events):
     """(time, what is wrong, view before, view after, events that led there) for each move not of the reader's doing."""
     was, was_t, was_in, acts, trail, old = None, 0, None, [], [], None
+    drew = None  # the view before, one on the move too
     for t, what, arg, file in events:
         trail = [*trail[-30:], (t, what, arg)]
         # Kept at the end the chat pages there itself, else it is a key.
         if what in BY_HAND or what == "page" and not (arg == "Infinity" and was and was.get("stick")): acts.append((t, what, arg))
+        if what == "view":
+            last, drew = drew, arg if arg["shown"] and arg["h"] else None
+            # Followed, the end is there in every frame: what stands at it would go out of view and come back.
+            if last and drew and last["stick"] and arg["stick"] and (last["y"], last["w"], last["h"], last.get("zoom")) == (arg["y"], arg["w"], arg["h"], arg.get("zoom")) \
+                    and last["c"] - last["y"] - last["h"] < 2 < arg["c"] - arg["y"] - arg["h"] and arg.get("cap") is not None and arg["y"] < arg["cap"] - 2:
+                yield t, "the end went out of view", last, arg, trail
         if what != "view" or not arg["shown"] or arg["moving"] or arg.get("share") is None or arg.get("at") is None: continue
         # A message there from the start may have been answered long ago, unless Claude is at it.
         if old is None: old = arg["own"] - (arg.get("status") == "working")

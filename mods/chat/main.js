@@ -764,12 +764,24 @@ class Asked extends View {
 export default class Chat extends View {
   // Following the bottom is the scroll area's own job: it lands there in the frame the rows grow or reflow.
   get stick() { return this._stick; }
-  // Held at a message of one's own, the end is reached a page at a time, never by the list on its own.
   set stick(on) {
     // The end is the last row's again, not that of an old place looked at.
     if (on && this.until != null) { this.until = null; this.remake = true; }
     this.paging = false;
-    this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null && this.toOwn == null);
+    this._stick = on; this.keepToEnd();
+  }
+
+  get cap() { return this._cap; }
+  set cap(y) { this._cap = y; this.keepToEnd(); }
+
+  get lift() { return this._lift; }
+  set lift(lift) { this._lift = lift; this.keepToEnd(); }
+
+  // Down to one's own message at the top, where the area can be told of it: else a page at a time.
+  // While rows go away above, that message is not where it was.
+  keepToEnd() {
+    const s = this.scroll, stick = s?.stick_to_bottom, held = this.cap != null;
+    stick?.(Boolean(this.stick && this.toOwn == null && (!held || stick.length > 1 && !this.lift)), held ? this.cap : undefined);
   }
 
   init(_props, cx) {
@@ -1263,6 +1275,8 @@ export default class Chat extends View {
     const held = this.stick;
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
+    // A copy that took over another told of it before it had a width.
+    this.keepToEnd();
     const own = this.rows.slice(before).some((r) => r.kind === "user");
     const asked = before && !own && this.rows.length > before && this.cap == null && this.mine == null && this.follows() ? unanswered : null;
     // Never drawn since, it is still to go to the message.
