@@ -1675,11 +1675,12 @@ export default class Chat extends View {
 
   drawAsked() {
     const i = this.askedAt, t = theme();
-    if (i == null || !this.rows[i]) return div();
-    // Over the rows: they stay where they are.
-    return div().absolute().top(0).left(0).right(0).h(this.askedOut).overflow_hidden().child(div().absolute().bottom(0).left(0).right(0).h(ASKED).flex().justify_center().bg(t.background)
+    // Over the rows: they stay where they are. The same room however far out it is: the chat needs no layout for it.
+    const room = div().absolute().top(0).left(0).right(0).h(ASKED);
+    if (i == null || !this.rows[i]) return room;
+    return room.child(div().absolute().top(0).left(0).right(0).h(this.askedOut).overflow_hidden().child(div().absolute().bottom(0).left(0).right(0).h(ASKED).flex().justify_center().bg(t.background)
       .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().h(ASKED).px(12).py(5).rounded_b(10).bg(t.accent + "1f").text_size(13).truncate().cursor_pointer()
-        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx)))));
+        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx))))));
   }
 
   goToRow(i, cx) {
@@ -2731,8 +2732,8 @@ export default class Chat extends View {
               .when(busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))
-      .child(this.over)
-      .child(this.bar)
+      .child(this.over, { keep: true })
+      .child(this.bar, { keep: true })
       .when(Boolean(this.find), (el) => el.child(this.findBar(t)))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.
