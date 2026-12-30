@@ -1607,9 +1607,12 @@ export default class Chat extends View {
     const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
     this.moveAsked(cx);
-    const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if ((this.unseen || this.until != null) && this.below() !== this.nexts) cx.notify(); }
+    const now = this.barNow();
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); }
+    if (now !== this.nextAt) { this.nextAt = now; if ((this.unseen || this.until != null) && this.below() !== this.nexts) cx.notify(); }
   }
+
+  barNow() { const { h, above, all } = this.whereabouts(); return [h, above, all].map(Math.round).join(); }
 
   grip() {
     const { h, above, below, all } = this.whereabouts();
@@ -1620,6 +1623,7 @@ export default class Chat extends View {
 
   drawBar() {
     const at = this.grip(), t = theme();
+    this.barAt = this.barNow();
     if (!at) return div();
     const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share); this.drag.at = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
     // The mouse is in the window's pixels, the bar in zoomed ones.
@@ -2719,7 +2723,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); cx.notify(this.bar); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
