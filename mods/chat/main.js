@@ -907,7 +907,7 @@ export default class Chat extends View {
         if (this.first > 0 && o < v) { this.slide(cx, true); cx.notify(); }
         else if (this.until != null && o + 2 * v > c) { this.slide(cx); cx.notify(); }
       }
-      if ((this.wheeled || this.paging) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - (this.wheeled === "down" ? 4 : 1)) { this.atEnd(o); cx.notify(); }
+      if ((this.wheeled || this.paging) && !this.stick && !this.slid && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - (this.wheeled === "down" ? 4 : 1)) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
       // Out of sight nothing is: the end told is still the old one.

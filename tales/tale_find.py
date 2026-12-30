@@ -161,6 +161,20 @@ def test_from_an_old_place_one_reads_down_to_the_end(chat):
     assert (old["until"] < 100, slid, c.probe()["until"], s["y"] + s["h"] >= s["c"] - 1) == (True, None, None, True)
 
 
+def test_the_last_rows_coming_below_an_old_place_do_not_take_one_to_the_end(chat):
+    c = chat(session(*FAR, done()))
+    c.wait(500)
+    find(c, "needle7")
+    c.keys("escape")
+    c.wait(200)
+    for _ in range(60):
+        c.wheel(300, 300, -3000)
+        c.wait(200)
+        if c.probe()["until"] is None: break
+    p = c.probe()
+    assert (p["until"], p["scroll"]["y"] + p["scroll"]["h"] >= p["scroll"]["c"] - 1) == (None, False)
+
+
 def test_rows_coming_below_do_not_move_what_is_read(chat):
     c = chat(session(*FAR, done()))
     c.wait(500)
