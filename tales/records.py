@@ -33,6 +33,15 @@ def say(text):
     return [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}]
 
 
+def error(text):
+    return [{**r, "isApiErrorMessage": True} for r in say(text)]
+
+
+def stopped(what=""):
+    """Esc pressed: recorded as if the person said it."""
+    return [{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": f"[Request interrupted by user{what}]"}]}}]
+
+
 def think(text):
     return [{"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": text}]}}]
 

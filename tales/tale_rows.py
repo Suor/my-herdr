@@ -4,7 +4,7 @@ import os
 import pytest
 from PIL import Image
 
-from conftest import CODE_BOXES, boxes, count, far, ink
+from conftest import CODE_BOXES, boxes, count, far, ink, reddish
 from records import *
 
 
@@ -355,3 +355,16 @@ def test_prose_is_set_in_noto_sans_as_chatgpt_shows_it_here(chat):
     # As wide as the font itself sets it at this size: other fonts are wider or narrower.
     x0, _, x1, _ = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 15 * c.zoom).getbbox("Hamburgefonstiv")
     assert abs(word[2] - word[0] - (x1 - x0)) <= 2.5 * c.zoom
+
+
+def test_an_error_is_told_from_an_answer(chat):
+    said = "API Error: No response from API, raise API_TIMEOUT_MS to wait longer."
+    assert [reddish(chat(session(user("hi"), what(said))).shot()) for what in (say, error)] == [False, True]
+
+
+@pytest.mark.parametrize("what", ["", " for tool use"])
+def test_a_turn_stopped_is_not_told_as_a_message_of_ones_own(chat, what):
+    c = chat(session(say("Looking."), tools("Bash"), stopped(what)))
+    shot = c.shot()
+    # One's own messages stand at the right.
+    assert (c.probe()["rows"], ink(shot, (350, 0, 690, 600)), len(ink(shot, (20, 0, 340, 600)))) == (3, [], 3)

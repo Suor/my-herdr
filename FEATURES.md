@@ -54,6 +54,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 15. A message sent from the chat shows at once, dimmed, where Claude will take it in (the terminal's order), until
     it lands; `Working…` shows while Claude works, also after a switch.
 16. Messages Claude's background agents exchange are not shown; every edit of the main session is.
+    An error (no answer from the API, a limit reached) is red with a ⚠, and a turn stopped is a quiet line of its own,
+    not a message of the person. **[t]**
 
 ## Edits (`mods/chat`, herdr-app's editor)
 

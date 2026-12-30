@@ -327,9 +327,9 @@ export class Codex {
     const failed = new Map(ended.filter((t) => t.status === "failed" && t.error).map((t) => [t.items.at(-1)?.id, t]));
     for (const i of items) {
       if (once(i.id)) rows.push(...rowsOf(i));
-      if (failed.has(i.id)) { const t = failed.get(i.id); failed.delete(i.id); if (once(t.id)) rows.push({ kind: "text", text: `⚠ ${t.error.message}`, images: [] }); }
+      if (failed.has(i.id)) { const t = failed.get(i.id); failed.delete(i.id); if (once(t.id)) rows.push({ kind: "text", text: `⚠ ${t.error.message}`, images: [], error: true }); }
     }
-    for (const t of failed.values()) if (once(t.id)) rows.push({ kind: "text", text: `⚠ ${t.error.message}`, images: [] });
+    for (const t of failed.values()) if (once(t.id)) rows.push({ kind: "text", text: `⚠ ${t.error.message}`, images: [], error: true });
     return rows;
   }
 

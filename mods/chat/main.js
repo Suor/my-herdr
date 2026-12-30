@@ -97,6 +97,7 @@ def slim(o, off):
             else: keep.append(b)
         c = keep
     r, s = o.get("toolUseResult"), {"type": t, "message": {"content": c}}
+    if o.get("isApiErrorMessage"): s["isApiErrorMessage"] = True
     if isinstance(r, dict) and "structuredPatch" in r:
         s["toolUseResult"] = {"filePath": r.get("filePath"), "structuredPatch": r["structuredPatch"], "type": r.get("type"), "content": r.get("content") if r.get("type") == "create" else None}
     if isinstance(r, dict) and isinstance(r.get("bashEditDiff"), dict):
@@ -279,6 +280,9 @@ function shellRow(s) {
   return text.trim() ? { kind: "shell", text } : "";
 }
 
+// What Claude records in the person's name when stopped.
+const STOPPED = /^\[Request interrupted by user( for tool use)?\]$/;
+
 const PASTED = /<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g;
 
 function userText(s) {
@@ -327,7 +331,7 @@ function addRecord(rows, o) {
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
-        const t = shellRow(b.text) ?? userText(b.text);
+        const t = STOPPED.test(b.text) ? { kind: "stopped" } : shellRow(b.text) ?? userText(b.text);
         if (t?.cmd) rows.cmd = t.cmd;
         if (t?.kind === "shell") t.lang = outputLang(rows.cmd, t.text);
         if (t?.kind) rows.push(t); else if (t) rows.push(said = { kind: "user", text: t });
@@ -344,7 +348,7 @@ function addRecord(rows, o) {
         const last = new Map((rows.read ?? []).filter((r) => r.path && b.text.includes(baseName(r.path))).map((r) => [r.path, r]));
         const images = [...last.values()].filter((r) => !r.named);
         for (const r of images) { r.named = true; (rows.leaving ??= []).push(r); }
-        rows.push({ kind: "text", text: dropStrayFence(b.text), images });
+        rows.push(o.isApiErrorMessage ? { kind: "text", text: `⚠ ${b.text}`, images, error: true } : { kind: "text", text: dropStrayFence(b.text), images });
       }
       else if (b.type === "thinking" && b.thinking?.trim()) rows.push({ kind: "thinking", text: b.thinking });
       else if (b.type === "tool_use") {
@@ -2504,6 +2508,8 @@ export default class Chat extends View {
         return this.edit(id, row, t, i);
       case "tools":
         return div().text_size(13).text_color(t.dim).child(`⚙ ${toolsLine(row.names)}`);
+      case "stopped":
+        return div().text_size(13).text_color(t.dim).child("■ Interrupted");
       case "image":
         return this.pics(id, images, t);
       default:
@@ -2511,7 +2517,7 @@ export default class Chat extends View {
           p.mermaid != null ? this.mermaidBlock(`${id}-${j}`, p.mermaid, t)
           : p.images ? this.pics(`${id}-${j}`, p.images, t)
           : p.sounds ? this.players(`${id}-${j}`, p.sounds, t)
-          : this.markdown(`${id}-${j}`, p.md)));
+          : this.markdown(`${id}-${j}`, p.md).when(row.error, (e) => e.text_color(t.ansi1))));
     }
   }
 

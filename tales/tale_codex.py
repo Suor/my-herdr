@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import websockets
 
+from conftest import reddish
+
 PANE = {"pane": "p1", "tab": "a", "terminal": "t1", "view": "chat", "app": "codex", "program": {"key": "codex"}, "status": "idle"}
 PIDS = itertools.count(os.getpid() * 1000)
 ids = itertools.count(1)
@@ -304,6 +306,7 @@ def test_a_failed_turn_tells_why(codex):
     rows(c, 1)
     c.server.tell("turn/completed", turn={"id": "T", "status": "failed", "error": {"message": "Usage limit reached"}, "items": []})
     rows(c, 2)
+    assert reddish(c.shot()) == True
 
 
 def test_without_a_server_it_tells_how_to_get_one(chat):

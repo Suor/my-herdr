@@ -225,6 +225,11 @@ def count(img, color, box=None, tol=6):
     return sum(1 for p in region.get_flattened_data() if all(abs(a - b) <= tol for a, b in zip(p, c)))
 
 
+def reddish(img, box=(0, 60, 700, 800)):
+    """Whether a text there is red, whatever red the theme has."""
+    return sum(r - max(g, b) > 50 for r, g, b in img.crop(tuple(v * 2 for v in box)).get_flattened_data()) > 100
+
+
 def ink(img, box=None, min_dark=60):
     """Window-pixel boxes of text lines: row runs with pixels far from the background, inside `box`."""
     x0, y0, x1, y1 = [v * 2 for v in box] if box else (0, 0, *img.size)
