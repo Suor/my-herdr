@@ -11,12 +11,32 @@ const SAID = `${appHome()}/cache/sessions`;
 const GROUPS = ["Open", "Closed", "Open outside Herdr"];
 // {machine: {sessions, running}}, kept between openings and restarts: shown at once, then read anew.
 const known = new Map();
+// What `known` has, ready to be looked through: thousands of sessions are too many to go over on each draw.
+let index = null;
+const learn = (machine, list) => { known.set(machine, list); index = null; };
 const key = (machine, id) => `${machine ?? ""}/${id}`;
 const one = (s) => (s ?? "").replace(/\s+/g, " ").trim();
 // As the tab strip names a tab: with no status glyph.
 const clean = (s) => one(s).replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}/~]+/u, "");
 const ready = () => machines().filter((m) => m.layout === "ready").map((m) => m.name);
 const base = (path) => path.split("/").filter(Boolean).pop() ?? "/";
+// With the words it is found by.
+const findable = (r) => {
+  const low = [r.name, base(r.cwd), r.space ?? "", r.agent?.program?.name ?? "", r.machine ?? ""].join(" ").toLowerCase();
+  return { ...r, low, lower: `${low} ${(r.prompt ?? "").toLowerCase()}` };
+};
+const lastFirst = (rows) => rows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+
+function sessionsKnown() {
+  if (index) return index;
+  const byTerminal = new Map(), closed = [];
+  for (const [machine, { sessions, running }] of known) for (const s of sessions) {
+    const t = running[s.id], k = key(machine, s.id);
+    if (t) byTerminal.set(machine ? `${machine}/${t}` : t, { ...s, key: k });
+    else closed.push(findable({ ...s, key: k, machine, group: t === null ? 2 : 1, name: s.title || one(s.prompt), at: s.at }));
+  }
+  return index = { byTerminal, closed: lastFirst(closed) };
+}
 
 function ago(ms) {
   const m = Math.max(0, (Date.now() - ms) / 60000);
@@ -33,10 +53,10 @@ export default class Sessions extends View {
     this.input.on("change", (_e, cx) => this.typed(cx));
     this.input.on("submit", () => { if (this.text === one(this.input.value())) this.enter(); else this.entered = true; });
     this.input.focus();
-    for (const { name } of machines()) if (!known.has(name)) try { known.set(name, JSON.parse(localStorage.getItem(`list-${name ?? ""}`)) ?? { sessions: [], running: {} }); } catch {}
+    for (const { name } of machines()) if (!known.has(name)) try { learn(name, JSON.parse(localStorage.getItem(`list-${name ?? ""}`)) ?? { sessions: [], running: {} }); } catch {}
     const script = `${appHome()}/mods/sessions/sessions.py`;
     for (const m of ready()) {
-      this.ask(cx, m, async () => exec("python3", ["-c", await readTextFile(script)], { on: m }), (out) => { known.set(m, JSON.parse(out)); localStorage.setItem(`list-${m ?? ""}`, out); });
+      this.ask(cx, m, async () => exec("python3", ["-c", await readTextFile(script)], { on: m }), (out) => { learn(m, JSON.parse(out)); localStorage.setItem(`list-${m ?? ""}`, out); });
       this.ask(cx, m, () => exec("python3", [script, "fetch", `${SAID}/${m ?? "_"}`, m ?? ""]));
     }
   }
@@ -89,29 +109,27 @@ export default class Sessions extends View {
 
   // By group, then by where it was found: the title and the place, the last message, what was said. The last active on top.
   rows() {
-    const words = this.text.toLowerCase().split(" ").filter(Boolean);
-    const fits = (...of) => { const s = of.join(" ").toLowerCase(); return words.every((w) => s.includes(w)); };
-    const byTerminal = new Map(), closed = [];
-    for (const [machine, { sessions, running }] of known) for (const s of sessions) {
-      const t = running[s.id], k = key(machine, s.id);
-      if (t) byTerminal.set(machine ? `${machine}/${t}` : t, { ...s, key: k });
-      else closed.push({ ...s, key: k, machine, group: t === null ? 2 : 1, name: s.title || one(s.prompt), at: s.at });
-    }
+    const { byTerminal, closed } = sessionsKnown(), all = spaces();
     const open = agents().map((a) => {
-      const s = byTerminal.get(a.address), space = spaces().find((w) => w.id === a.space);
+      const s = byTerminal.get(a.address), space = all.find((w) => w.id === a.space);
       const live = clean(a.title), title = s?.title || (live && live !== a.program?.name ? live : "") || a.pane_name || "";
       // The name a person gave the tab is what they look for.
       const tab = space?.tabs.find((x) => x.id === a.tab), given = tab?.named && tab.name !== a.program?.name && !title.toLowerCase().includes(tab.name.toLowerCase()) ? tab.name : "";
-      return { key: s?.key ?? a.address, group: 0, agent: a, machine: space?.machine ?? null, cwd: s?.cwd ?? space?.folder ?? "", at: s?.at ?? a.since, prompt: s?.prompt ?? "",
-        name: [given, title].filter(Boolean).join(" · ") || a.tab_name, space: a.space_name };
+      return findable({ key: s?.key ?? a.address, group: 0, agent: a, machine: space?.machine ?? null, cwd: s?.cwd ?? space?.folder ?? "", at: s?.at ?? a.since, prompt: s?.prompt ?? "",
+        name: [given, title].filter(Boolean).join(" · ") || a.tab_name, space: a.space_name });
     });
-    const all = [...open, ...closed].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
-    const found = all.map((r) => {
-      const seen = [r.name, base(r.cwd), r.space ?? "", r.agent?.program?.name ?? "", r.machine ?? ""];
-      // Found by the last message only, it tells so.
-      return fits(...seen) ? { ...r, rank: 0 } : fits(...seen, r.prompt) ? { ...r, rank: 1, said: one(r.prompt) } : { ...r, rank: 2, said: this.said.get(r.key) };
-    }).filter((r) => r.rank < 2 || r.said);
-    return GROUPS.flatMap((_name, g) => found.filter((r) => r.group === g).sort((a, b) => a.rank - b.rank).slice(0, SHOWN));
+    const f = this.found;
+    if (f?.closed !== closed || f.text !== this.text || f.said !== this.said) this.found = { closed, text: this.text, said: this.said, rows: this.fit(closed) };
+    return [...this.fit(lastFirst(open)), ...this.found.rows];
+  }
+
+  fit(rows) {
+    const words = this.text.toLowerCase().split(" ").filter(Boolean), has = (s) => words.every((w) => s.includes(w));
+    const rank = (r) => has(r.low) ? 0 : has(r.lower) ? 1 : this.said.get(r.key) ? 2 : null;
+    const found = rows.map((r) => [rank(r), r]).filter(([k]) => k != null).sort(([a], [b]) => a - b);
+    // Found by the last message only, it tells so.
+    return GROUPS.flatMap((_name, g) => found.filter(([, r]) => r.group === g).slice(0, SHOWN))
+      .map(([k, r]) => ({ ...r, rank: k, said: [undefined, one(r.prompt), this.said.get(r.key)][k] }));
   }
 
   close() { closeOverlay(props().overlay); }
