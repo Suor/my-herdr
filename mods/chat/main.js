@@ -768,6 +768,7 @@ export default class Chat extends View {
   set stick(on) {
     // The end is the last row's again, not that of an old place looked at.
     if (on && this.until != null) { this.until = null; this.remake = true; }
+    this.paging = false;
     this._stick = on; this.scroll?.stick_to_bottom?.(on && this.cap == null && this.toOwn == null);
   }
 
@@ -894,7 +895,7 @@ export default class Chat extends View {
         if (this.first > 0 && o < v) { this.slide(cx, true); cx.notify(); }
         else if (this.until != null && o + 2 * v > c) { this.slide(cx); cx.notify(); }
       }
-      if ((this.wheeled || Date.now() - this.glideAt < 700) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - (this.wheeled === "down" ? 4 : 1)) { this.atEnd(o); cx.notify(); }
+      if ((this.wheeled || this.paging) && !this.stick && !this.restore && !this.target && this.until == null && this.rows.length && o + v >= c - (this.wheeled === "down" ? 4 : 1)) { this.atEnd(o); cx.notify(); }
       this.wheeled = false;
       // What came is all on screen once laid out (a tick after it was read): nothing is left to point at.
       // Out of sight nothing is: the end told is still the old one.
@@ -1450,7 +1451,7 @@ export default class Chat extends View {
     if (this.stick && (dir > 0 || this.scroll.content_size().height <= v)) return;
     this.stick = false; this.cap = null;
     // Reaching the end keeps to it, but only on the way down: a glide up starts there.
-    this.glideAt = dir > 0 ? Date.now() : 0;
+    this.paging = dir > 0;
     if (dir < 0) this.wheeled = false;
     this.scroll.glide(dir * v * 0.9);
     cx.notify();

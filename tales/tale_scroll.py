@@ -441,6 +441,16 @@ def test_a_page_up_from_the_end_is_never_taken_back(chat):
     assert (c.probe()["unseen"], round(c.probe()["scroll"]["y"])) == (True, round(end["y"]))
 
 
+def test_a_page_down_to_the_end_keeps_to_it_however_busy_the_app(chat):
+    c = chat(session(long(), done()))
+    c.wait(500)
+    c.step("keys", "pageup")
+    c.wait(900)
+    c.stall(0.8, "keys", "pagedown")
+    c.wait(900)
+    assert (c.probe()["stick"], at_end(c.probe())) == (True, True)
+
+
 def test_pages_turned_one_after_another_far_up_a_long_chat_add_up(chat):
     c = chat(session(*[user(f"ask {i}") + say(f"answer {i} " * 60) + done() for i in range(400)]))
     c.wait(500)

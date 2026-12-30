@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -92,6 +93,13 @@ class Chat:
                 self.ran += got.get("ran", [])
                 return got
         raise RuntimeError(f"harness quit at {step}")
+
+    def stall(self, secs, *step):
+        """The step, and then an app too busy for anything for that long."""
+        self.step(*step)
+        self.p.send_signal(signal.SIGSTOP)
+        time.sleep(secs)
+        self.p.send_signal(signal.SIGCONT)
 
     def close(self):
         self.p.stdin.close()
