@@ -1672,7 +1672,7 @@ export default class Chat extends View {
     while (k < this.rows.length && (w += this.weight(this.rows[k])) <= more) k++;
     this.until = k < this.rows.length ? k : null;
     // Pixels remembered among the other rows.
-    this.pinned = this.minH = this.mine = this.cap = null;
+    this.pinned = this.minH = this.mine = this.cap = this.target = null;
   }
 
   drawAround(i) { this.drawPast(i, DRAWN * 2 / 3); this.pinned = this.rowAbove(i, DRAWN / 3); }

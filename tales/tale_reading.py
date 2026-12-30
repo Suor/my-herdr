@@ -720,3 +720,35 @@ def test_what_comes_after_a_restart_never_pushes_what_is_read(chat, up):
         c.wait(500)
         seen.append(read(c))
     assert seen == seen[:1] * 5
+
+
+def test_back_to_a_tab_where_much_came_there_is_no_void_below(chat):
+    edits = lambda n: [r for i in range(n) for r in edit(f"/x/{i}.py", [f"+line {k}" for k in range(12)])]
+    c = chat(session(*[tools("Bash") + say(f"answer {i} " * 40) for i in range(60)], edits(20), done()), pane="p1", terminal="t1")
+    c.step("state", "panes", [{**PANE, "status": "working"}])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.wait(500)
+    # Opened at a place remembered, it holds the rows from there on.
+    c.wheel(300, 300, 1500)
+    c.wait(500)
+    c.restart()
+    c.keys("ctrl-end")
+    c.wait(500)
+    c.type("do this")
+    c.step("keys", "enter")
+    c.append(user("do this") + tools("Bash"))
+    c.wait(500)
+    away(c)
+    c.append(edits(20))
+    c.wait(1500)
+    # Back just as more comes: rows far above go, and the chat is as tall as those left.
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.step("show")
+    seen = []
+    for i in range(12):
+        c.append(say(f"so {i}"))
+        seen.append(c.probe())
+    c.wait(4000)
+    end = c.probe()
+    tall = [p["scroll"]["c"] for p in seen if (p["first"], p["until"]) == (end["first"], end["until"])]
+    assert (len(tall) > 0, max(tall) <= end["scroll"]["c"]) == (True, True)
