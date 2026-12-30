@@ -2557,11 +2557,12 @@ export default class Chat extends View {
 
   syncViews(cx, changed = Infinity) {
     this.order = null;
-    const first = this.firstDrawn(), head = (i) => this.head(i);
+    const first = this.firstDrawn(), end = this.end(), head = (i) => this.head(i);
     while (changed > 0 && !head(changed)) changed--;
-    for (const [i, v] of this.views) if (i < first || i >= this.end() || !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
-    for (let i = first; i < this.end(); i++) {
-      if (!head(i)) continue;
+    for (const [i, v] of this.views) if (i < first || i >= end || i >= changed && !head(i)) { v.release(); this.rows[i]?.ed?.release(); if (this.rows[i]) this.rows[i].ed = null; this.views.delete(i); }
+    for (let i = first; i < end; i++) {
+      // Whether a row has a view depends on it and those above. An edit may have been opened.
+      if (i < changed && this.views.has(i) && this.rows[i].kind !== "edit" || !head(i)) continue;
       const v = this.views.get(i);
       // An edit's lines are worked out once it is drawn: most of a long session's never are.
       const edit = this.rows[i].kind === "edit" && this.look(this.rows[i]) === "diff";
