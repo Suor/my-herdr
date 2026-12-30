@@ -1525,9 +1525,9 @@ export default class Chat extends View {
   heights() {
     const key = [this.rows.length, Math.round(this.scroll.viewport_size().width), settings().zoom ?? 1, JSON.stringify(this.shows)].join();
     if (this.summed?.key !== key) {
-      const sums = [0];
+      const sums = [0], look = key.slice(key.indexOf(","));
       for (const [i, row] of this.rows.entries()) {
-        const k = `${key.slice(key.indexOf(","))}${row.names?.length ?? ""}`;
+        const k = row.names ? look + row.names.length : look;
         if (row.high?.k !== k) row.high = { k, h: this.head(i) ? this.tall(row) : 0 };
         sums.push(sums[i] + row.high.h);
       }
