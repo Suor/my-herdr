@@ -1021,7 +1021,7 @@ export default class Chat extends View {
     if (path !== this.logged?.path) { this.logged = { path }; this.log("chat", { terminal: this.session.terminal, path }); }
     const { width: w, height: h } = s.viewport_size(), c = s.content_size().height, y = s.offset().y, rows = this.rows.length, p = paneNow(props()?.pane);
     const view = { y, h, c, w, rows, first: this.first, until: this.until, pinned: this.pinned, minH: this.minH, stick: this.stick, cap: this.cap, mine: this.mine, unseen: this.unseen,
-      shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: settings().zoom, moving: Boolean(this.restore || this.toOwn != null && this.frames === this.brought?.frame || this.target || this.lift || !this.settled()) };
+      shown: this.shown() && (!p || p.view === "chat"), status: this.status, pending: this.pending.length, zoom: this.zoom ?? settings().zoom ?? 1, moving: Boolean(this.restore || this.toOwn != null && this.frames === this.brought?.frame || this.target || this.lift || !this.settled()) };
     const [row, share] = this.scroll.place?.()?.[1] ?? [], key = JSON.stringify([view, row, share]);
     if (key === this.logged.key) return;
     this.logged.key = key;
@@ -1523,7 +1523,7 @@ export default class Chat extends View {
 
   // Heights of the rows before each one, for as long as they stay the same.
   heights() {
-    const key = [this.rows.length, Math.round(this.scroll.viewport_size().width), settings().zoom ?? 1, JSON.stringify(this.shows)].join();
+    const key = [this.rows.length, Math.round(this.scroll.viewport_size().width), this.zoom ?? 1, JSON.stringify(this.shows)].join();
     if (this.summed?.key !== key) {
       const sums = [0], look = key.slice(key.indexOf(","));
       for (const [i, row] of this.rows.entries()) {
