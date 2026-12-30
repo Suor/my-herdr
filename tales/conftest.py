@@ -139,6 +139,23 @@ class Chat:
         raise TimeoutError("the mod gave no probe")
 
 
+def far(chat, records=(), there=None):
+    """A chat of a session on another machine. Its commands run here, /far/ is `there`, the reads are noted."""
+    c = chat([], machine="p1", terminal="p1/t1")
+    (c.dir / "bin/hc").write_text(f"""#!/bin/bash
+[ "$1 $2" = "exec --on" ] || exit 0
+shift 3; [ "$1" = --timeout ] && shift 2
+[ -e {c.dir}/full ] && {{ echo "16 execs are running already" >&2; exit 1; }}
+case "$*" in
+  # Commands run one at a time here: with nothing to tell, a wait fails at once instead.
+  *inotify*) told=$("${{@/ 50/ 0}}"); [ "$told" = "[null]" ] && exit 1; echo "$told";;
+  *) echo read >> {c.dir}/reads; exec "${{@//\\/far\\//{there}/}}";;
+esac
+""")
+    c.append(records)
+    return c
+
+
 def pytest_generate_tests(metafunc):
     if "drawn_at" in metafunc.fixturenames: metafunc.parametrize("drawn_at", [1, 1.2] if metafunc.module.__name__ in SCALED else [1], ids=lambda z: f"x{z}")
 

@@ -5,7 +5,7 @@ import time
 import pytest
 from PIL import Image
 
-from conftest import CODE_BOXES, boxes, ink
+from conftest import CODE_BOXES, boxes, far, ink
 from records import *
 
 PANE = {"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "program": {"key": "claude", "name": "Claude Code", "agent": True}}
@@ -720,6 +720,41 @@ def test_what_comes_after_a_restart_never_pushes_what_is_read(chat, up):
         c.wait(500)
         seen.append(read(c))
     assert seen == seen[:1] * 5
+
+
+def until_rows(c, n):
+    for _ in range(100):
+        if c.probe()["rows"] == n: return
+        c.wait(100)
+    raise TimeoutError(f"not {n} rows but {c.probe()['rows']}")
+
+
+def test_what_comes_on_another_machine_shows_whatever_becomes_of_the_wait(chat):
+    c = far(chat)
+    c.append(user("one") + say("1") + done())
+    until_rows(c, 2)
+    # Another copy took over, as after a look at the terminal.
+    c.restart()
+    c.append(user("two") + say("2") + done())
+    until_rows(c, 4)
+    # No room for one more command there.
+    (c.dir / "full").touch()
+    c.append(user("three") + say("3") + done())
+    c.wait(1500)
+    (c.dir / "full").unlink()
+    until_rows(c, 6)
+
+
+def test_other_sessions_of_a_folder_on_another_machine_are_nothing_to_a_chat(chat):
+    c = far(chat)
+    c.append(user("one") + say("1") + done())
+    until_rows(c, 2)
+    c.wait(1500)
+    reads = (c.dir / "reads").read_text()
+    for i in range(5):
+        (c.dir / f"other{i}.jsonl").write_text("{}\n")
+        c.wait(400)
+    assert (c.dir / "reads").read_text() == reads
 
 
 def test_back_to_a_tab_where_much_came_there_is_no_void_below(chat):

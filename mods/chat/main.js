@@ -118,21 +118,37 @@ const machineOf = (terminal) => terminal.includes("/") ? terminal.slice(0, termi
 const sh = (machine, script, args, opts) =>
   machine ? exec("hc", ["exec", "--on", machine, "sh", "-c", script, "_", ...args], opts) : exec("sh", ["-c", script, "_", ...args], opts);
 
-// watchFolder sees only this machine: there, one call waits on inotify (up to 50 s) and names the folder's newest transcript.
+// watchFolder sees only this machine. There, one command waits for all its chats, up to 50 s: few may run at once.
+// A newer one ends the one before it. Of each chat it tells the size its transcript grew to, or the transcript of the session its Claude went on to, as after /clear.
 const WAIT = `
-import ctypes, glob, os, select, sys
-path, size = sys.argv[1], int(sys.argv[2])
-fd = ctypes.CDLL(None).inotify_init1(os.O_CLOEXEC)
-ctypes.CDLL(None).inotify_add_watch(fd, os.path.dirname(path).encode(), 0x2 | 0x80 | 0x100)  # modify, moved to, create
-if os.path.getsize(path) == size: select.select([fd], [], [], 50)
-print(max(glob.glob(os.path.dirname(path) + "/*.jsonl"), key=os.path.getmtime))
+import ctypes, glob, json, os, select, sys, time
+chats, end, libc = json.loads(sys.argv[1]), time.time() + 50, ctypes.CDLL(None)
+fd, me, last = libc.inotify_init1(os.O_CLOEXEC), str(os.getpid()), os.environ.get("XDG_RUNTIME_DIR", "/tmp") + "/herdr-chat-" + sys.argv[2]
+with open(last, "w") as f: f.write(me)
+def newer():
+    try: return open(last).read() not in (me, "")
+    except OSError: return True
+for d in {last, *(os.path.dirname(p) for c in chats for p in c[:2])}: libc.inotify_add_watch(fd, d.encode(), 0x2 | 0x80 | 0x100)  # modify, moved to, create
+def news(path, about, size):
+    try:
+        id = json.load(open(about))["sessionId"]
+        new = os.path.basename(path) != id + ".jsonl" and glob.glob(os.path.dirname(os.path.dirname(path)) + "/*/" + id + ".jsonl")
+        if new: return new[0]
+    except (OSError, ValueError, KeyError): pass
+    try: now = os.path.getsize(path)
+    except OSError: return None
+    return now if now != size else None
+while True:
+    found, left = [news(*c) for c in chats], end - time.time()
+    if left < 0 or newer() or any(n is not None for n in found): break
+    if select.select([fd], [], [], left)[0]: os.read(fd, 1 << 16)
+if not newer(): os.remove(last)
+print(json.dumps(found))
 `;
-function remoteWatch(s) {
-  const p = exec("hc", ["exec", "--on", s.machine, "--timeout", "60", "python3", "-c", WAIT, s.path, String(s.size)], { timeout: 65000 })
-    .then((r) => [r.stdout.trim()], () => []);
-  p.cancel = () => {};
-  return p;
-}
+// machine → {chats: session → {size, seen}, asked: those the command knows of, by: the copy that hears its end, seen, at}
+const WAITS = new Map();
+// Of this app: others may wait there for theirs.
+const ME = Math.random().toString(36).slice(2);
 
 async function sessionOf(terminal) {
   const got = JSON.parse((await hc(["get", terminal, "--json"])).stdout);
@@ -148,9 +164,9 @@ async function sessionOf(terminal) {
     [ -n "$id" ] || exit 1
     cwd=$(grep -o '"cwd":"[^"]*"' "$cfg/sessions/$1.json" | head -1 | cut -d'"' -f4)
     f=$(ls "$cfg"/projects/*/"$id".jsonl 2>/dev/null | head -1)
-    [ -n "$f" ] && printf '%s\\n%s\\n' "$f" "$cwd"`, [String(pid)]);
-  const [path, cwd] = r.stdout.split("\n");
-  return path ? { path, cwd, machine } : null;
+    [ -n "$f" ] && printf '%s\\n%s\\n%s\\n' "$f" "$cwd" "$cfg/sessions/$1.json"`, [String(pid)]);
+  const [path, cwd, about] = r.stdout.split("\n");
+  return path ? { path, cwd, about, machine } : null;
 }
 
 // Codex is told of by its server; one started without it has none.
@@ -860,6 +876,7 @@ export default class Chat extends View {
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
+      if (this.session?.machine && this.session.path && this.session.agent !== "codex") this.waitThere(this.session, cx);
       // Behind another tab nothing moves: a look a second does, till it shows or has something to draw.
       if (this.tab && focused()?.tab !== this.tab && !this.dirty && !this.remake && this.showsSeen === showsSet && this.idle < 6) { this.idle++; return; }
       const ticks = this.idle + 1;
@@ -986,6 +1003,8 @@ export default class Chat extends View {
     const view = old.restore ? old.going : this.view ?? old.going;
     if (view?.y > 0 && view.h > 0) this.hold(view, cx);
     old.session = null; old.stick = false;
+    const w = WAITS.get(this.session.machine);
+    if (w?.by === old) w.seen = 0;
     LAST.set(this.session.terminal, this);
     this.follow(this.session, cx);
     // Claude may have restarted into another session while no copy was shown.
@@ -1161,11 +1180,9 @@ export default class Chat extends View {
       while (live()) {
         mine.beat = Date.now();
         try {
-          this.watch = mine.machine ? remoteWatch(mine) : watchFolder(dir);
+          this.watch = mine.machine ? this.watchThere(mine) : watchFolder(dir);
           await this.read(mine, cx);
           const changed = await this.watch;
-          // Told of no file, the watch failed, as with too many of them on that machine: at once again it would spin.
-          if (mine.machine && !changed[0]) await cx.sleep(1000);
           // /clear starts a new jsonl in the same folder: look the session up again
           if (live() && changed.some((p) => p.endsWith(".jsonl") && p !== mine.path)) {
             const again = await sessionOf(terminal).catch(() => null);
@@ -1176,6 +1193,49 @@ export default class Chat extends View {
           console.error(`chat: reading ${mine.path} failed: ${e?.stack ?? e}`);
           await cx.sleep(1000);
         }
+      }
+    });
+  }
+
+  watchThere(s) {
+    const p = new Promise((wake) => { s.wake = wake; });
+    p.cancel = () => { s.wake = null; WAITS.get(s.machine)?.chats.delete(s); };
+    return p;
+  }
+
+  // Each chat looks for its own news: woken from another copy, it would stop with that one.
+  waitThere(s, cx) {
+    const now = Date.now();
+    if (!WAITS.has(s.machine)) WAITS.set(s.machine, { chats: new Map(), asked: new Set(), by: null, seen: 0, at: 0 });
+    const w = WAITS.get(s.machine);
+    if (!w.chats.has(s)) w.chats.set(s, {});
+    w.chats.get(s).seen = now;
+    if (w.by === this) w.seen = now;
+    if (s.wake && s.news) { s.wake([s.news]); s.wake = s.news = null; }
+    // A closed copy hears nothing. Chats opened together are asked about together.
+    if (now - w.seen > 3000 || !w.asked.has(s) && now - w.at > 1000) this.askThere(w, s.machine, cx);
+  }
+
+  askThere(w, machine, cx) {
+    const at = w.at = w.seen = Date.now();
+    w.by = this;
+    cx.spawn(async (cx) => {
+      while (w.at === at) {
+        for (const [s, c] of w.chats) if (Date.now() - c.seen > 5000) w.chats.delete(s);
+        const chats = [...w.chats.keys()], told = chats.map((s) => [s.path, s.about ?? "", w.chats.get(s).size ?? s.size]);
+        w.asked = new Set(chats);
+        const r = await exec("hc", ["exec", "--on", machine, "--timeout", "60", "python3", "-c", WAIT, JSON.stringify(told), ME], { timeout: 65000 }).catch(() => ({ code: 1 }));
+        if (w.at !== at) return;
+        const found = r.code ? [] : JSON.parse(r.stdout || "[]");
+        chats.forEach((s, i) => {
+          const c = w.chats.get(s), n = found[i];
+          if (s.wake) s.beat = Date.now();
+          if (!c || n == null) return;
+          if (typeof n === "number") c.size = n;
+          s.news = typeof n === "number" ? s.path : n;
+        });
+        // Until a chat has gone on to its new session, the same is told at once.
+        if (!r.stdout || found.some((n) => typeof n === "string")) await cx.sleep(1000);
       }
     });
   }
@@ -1252,7 +1312,10 @@ export default class Chat extends View {
     let at = from, total;
     do {
       const r = await transcript(s.machine, ["rows", s.path, String(at)], { timeout: 60000 });
-      if (this.session !== s || s.size !== from || r.code !== 0) return;
+      if (this.session !== s || s.size !== from) return;
+      // Tried again: of what is not read, nobody tells twice.
+      if (r.code !== 0 && s.machine) throw new Error(r.stderr);
+      if (r.code !== 0) return;
       const [head, ...part] = r.stdout.split("\n"), was = at;
       [at, total] = head.split(" ").map(Number);
       if (total < from) { s.size = 0; this.rows = []; return this.read(s, cx); }
