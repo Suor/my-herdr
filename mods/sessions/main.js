@@ -46,7 +46,7 @@ function ago(ms) {
 export default class Sessions extends View {
   init(_props, cx) {
     this.text = ""; this.said = new Map(); this.asked = 0; this.waits = 0; this.off = new Set();
-    this.at = null;
+    this.at = null; // the row gone to by the arrows, else the first one is
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Go to a session…" });
@@ -82,10 +82,7 @@ export default class Sessions extends View {
     cx.spawn(async (cx) => {
       const said = text.length > 2 ? await this.find(text) : new Map();
       if (asked !== this.asked) return;
-      this.text = text; this.said = said;
-      // Enter goes to what is found by its name, though one found by what was said may stand above.
-      const rows = this.rows();
-      this.at = (rows.find((r) => r.rank < 2) ?? rows[0])?.key ?? null;
+      this.text = text; this.said = said; this.at = null;
       this.scroll.scroll_to_item(0);
       if (this.entered) this.enter();
       cx.notify();

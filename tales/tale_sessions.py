@@ -173,18 +173,17 @@ def test_an_open_session_goes_before_a_closed_one_with_a_better_match(sessions):
     os.utime(os.path.expanduser("~/.claude/projects/x/cc.jsonl"), (1e9, 1e9))
     sessions.write("bb", "The fence", "please")
     c = sessions(AGENT)
-    c.type("fence"); c.wait(1500)
-    # Found later, it comes above the row Enter goes to, which stays the same.
-    c.keys("up"); c.keys("enter")
+    c.type("fence"); c.keys("enter")
     assert c.ran[-1] == ["agent.focus", {"terminal": "t7"}]
 
 
-def test_enter_goes_to_the_row_seen_first_whatever_is_found_later(sessions):
-    sessions.write("aa", "Fix the parser", "paint the fence")
-    sessions.run("aa", "t7")
+def test_down_goes_from_the_first_row_to_the_next_wherever_a_better_match_is(sessions):
+    for i in range(30): sessions.write(f"a{i:02}", f"Letters {i}", "paint the fence")
+    sessions.run("a07", "t7")
     sessions.write("bb", "The fence", "please")
+    os.utime(os.path.expanduser("~/.claude/projects/x/bb.jsonl"), (1e9, 1e9))
     c = sessions(AGENT)
-    c.type("fence"); c.wait(1500); c.keys("enter")
+    c.type("fence"); c.keys("down enter")
     assert c.ran[-1][1]["argv"] == ["claude", "--resume", "bb"]
 
 
