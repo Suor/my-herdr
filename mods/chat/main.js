@@ -2589,8 +2589,8 @@ export default class Chat extends View {
   drawRow(i) {
     const row = this.rows[i], images = [{ row }];
     if (!row) return div();
-    // Told of each draw anew, whether the height is another or not.
-    const sized = (s) => { const h = Math.round(s.height / (settings().zoom ?? 1)); if (row.drawn !== h) (this.sizes ??= {})[i] = row.drawn = h; };
+    // Told of each draw anew, whether the height is another or not. All settings are copied to be asked for one.
+    const sized = (s) => { const h = Math.round(s.height / this.zoom); if (row.drawn !== h) (this.sizes ??= {})[i] = row.drawn = h; };
     for (let k = i + 1; row.kind === "image" && this.rows[k] && !this.head(k); k++) if (this.look(this.rows[k]) !== "hide") images.push({ row: this.rows[k] });
     if (row.kind === "tools") {
       const names = [...row.names];
@@ -2613,6 +2613,7 @@ export default class Chat extends View {
   render() {
     const t = theme();
     this.frames = (this.frames ?? 0) + 1;
+    this.zoom = settings().zoom ?? 1;
     this.drawnAt = Date.now();
     this.first = this.firstDrawn();
     const rows = this.rows.slice(this.first);
