@@ -1523,15 +1523,15 @@ export default class Chat extends View {
 
   // Heights of the rows before each one, for as long as they stay the same.
   heights() {
-    const key = [this.rows.length, Math.round(this.scroll.viewport_size().width), this.zoom ?? 1, JSON.stringify(this.shows)].join();
-    if (this.summed?.key !== key) {
-      const sums = [0], look = key.slice(key.indexOf(","));
+    const by = [this.rows.length, Math.round(this.scroll.viewport_size().width), this.zoom ?? 1, this.shows];
+    if (!by.every((v, i) => v === this.summed?.by[i])) {
+      const sums = [0], look = JSON.stringify(by.slice(1));
       for (const [i, row] of this.rows.entries()) {
         const k = row.names ? look + row.names.length : look;
         if (row.high?.k !== k) row.high = { k, h: this.head(i) ? this.tall(row) : 0 };
         sums.push(sums[i] + row.high.h);
       }
-      this.summed = { key, sums };
+      this.summed = { by, sums };
     }
     return this.summed.sums;
   }
