@@ -1605,7 +1605,8 @@ export default class Chat extends View {
     }
     const top = rows[k];
     if (top == null || this.rows[top].kind === "user") return null;
-    const i = this.rows.slice(0, top).findLastIndex((r) => r.kind === "user");
+    let i = top - 1;
+    while (i >= 0 && this.rows[i].kind !== "user") i--;
     return i < 0 ? null : i;
   }
 
@@ -1856,7 +1857,9 @@ export default class Chat extends View {
     const f = this.fresh, at = this.topAt();
     if (f && !this.restore) f.at ??= at;
     const from = f && at <= (f.at ?? at) + 0.01 ? f.from : Infinity;
-    const rows = this.rows.filter((_r, i) => i >= from || sums[i] >= end), mine = rows.filter((r) => r.kind === "user").length + (sums.at(-1) >= end ? this.pending.length : 0), replies = rows.filter((r) => r.final).length;
+    let i = Math.min(top, from);
+    while (i < Math.min(from, this.rows.length) && sums[i] < end) i++;
+    const rows = this.rows.slice(i), mine = rows.filter((r) => r.kind === "user").length + (sums.at(-1) >= end ? this.pending.length : 0), replies = rows.filter((r) => r.final).length;
     return [mine && `${mine} mine`, replies && `${replies} ${replies > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ");
   }
 
