@@ -1039,8 +1039,11 @@ export default class Chat extends View {
     if (version != null && version === was?.version) { was.at = Date.now(); return; }
     const read = lastRows(t, 100), lines = read.texts.slice(-60);
     const changed = lines.filter((s, i) => s !== was?.lines[i]).length;
-    this.screen = { at: Date.now(), version, lines };
-    if (changed) this.log("terminal", { total, changed, draft: promptBox(t, read)?.draft.length });
+    // Claude's prompt box is read by its cells, an object each: not again for the same text.
+    const box = read.texts.slice(read.texts.findLastIndex((s) => s.startsWith("❯"))).join("\n");
+    const draft = box === was?.box ? was.draft : promptBox(t, read)?.draft.length;
+    this.screen = { at: Date.now(), version, lines, box, draft };
+    if (changed) this.log("terminal", { total, changed, draft });
   }
 
   saveLog() {
