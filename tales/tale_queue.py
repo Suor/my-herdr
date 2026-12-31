@@ -4,6 +4,7 @@ import json
 import pytest
 from PIL import Image
 from records import *
+from tale_scroll import at_end
 from tale_input import PANE
 
 LONG = "\n".join(f"line {i}" for i in range(14))
@@ -50,6 +51,35 @@ def test_a_waiting_message_stays_where_it_is_as_the_answer_grows_over_it(chat, o
     if over: c.step("copy")
     came = ends(c, lambda: c.append(say("Before that I check what a stranger sees. " * 4) + tools("Bash", "Bash", "Bash")))
     assert ({v[0] for v in sent}, {v[0] for v in came}, came[-1][1:]) == ({0}, {0}, (24, 1))
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["at the end", "come back to it"])
+@pytest.mark.parametrize("together", [False, True], ids=["waiting", "landing"])
+def test_an_answer_is_followed_until_a_message_that_waited_under_other_rows_is_at_the_top(chat, together, back):
+    c = working(chat)
+    c.append([r for i in range(20) for r in say(f"text {i} " * 60)])
+    c.wait(500)
+    c.keys("ctrl-end")
+    send(c, "is it usable by others?")
+    over, landed = say("Before that I check what a stranger sees. " * 30) + tools("Bash", "Read"), queued("is it usable by others?")
+    if together: c.append(over + landed)
+    else:
+        c.append(over)
+        c.wait(500)
+        c.append(landed)
+    c.wait(500)
+    mine = c.probe()["rows"] - 1
+    if back:
+        c.wheel(300, 300, 100)
+        c.wheel(300, 300, -2000)
+        c.wait(500)
+    c.append(say("a short start"))
+    c.wait(500)
+    short = at_end(c.probe())
+    c.append(say("a long answer " * 400))
+    c.wait(1000)
+    p = c.probe()
+    assert (short, p["first"] + p["place"][1][0], p["place"][1][1] < 0.05) == (True, mine, True)
 
 
 def test_up_takes_all_queued_messages_back(chat):

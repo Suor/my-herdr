@@ -800,7 +800,7 @@ export default class Chat extends View {
   // Down to one's own message at the top, where the area can be told of it: else a page at a time.
   // While rows go away above, that message is not where it was.
   keepToEnd() {
-    const s = this.scroll, stick = s?.stick_to_bottom, held = this.cap != null;
+    const s = this.scroll, stick = s?.stick_to_bottom, held = this.cap != null && this.pushed == null;
     stick?.(Boolean(this.stick && this.toOwn == null && (!held || stick.length > 1 && !this.lift)), held ? this.cap : undefined);
   }
 
@@ -905,6 +905,7 @@ export default class Chat extends View {
       // Where the reader is, for the copy that takes over after a switch to the terminal and back.
       // Not before the view is there, however long a frame takes: with nothing to scroll to, it goes to the top.
       this.arrived();
+      this.findMine();
       if (this.target && Date.now() - this.target.at > (this.target.there ? 300 : 3000) && this.frames > this.target.frame + (this.target.there ? 0 : 5)) { this.target = null; cx.notify(); }
       // The same since the last look, the place is as told then.
       const drawnAs = `${this.logged?.key} ${this.frames} ${this.toOwn} ${JSON.stringify(this.fresh)}`;
@@ -957,6 +958,7 @@ export default class Chat extends View {
         this.reflowed(cx);
         this.moveBar(cx);
         this.lifted();
+        this.findMine();
         if (this.stick && this.onScreen && !this.restore && !this.lift && !this.target && !this.atBottom()) this.page(Infinity, cx);
         this.logView();
       });
@@ -1088,6 +1090,19 @@ export default class Chat extends View {
     const laid = this.scroll.place?.()?.[1]?.[0] === lift.k;
     if (laid) for (const m of ["cap", "mine"]) if (this[m] != null) this[m] -= lift.y - this.scroll.offset().y;
     if (laid || Date.now() - lift.at > 300) this.lift = null;
+  }
+
+  // Rows come over one's own message while it waits for its turn: its top is told from the end, by what is under it.
+  // Laid out in part, it would seem higher than it is.
+  findMine() {
+    const c = this.scroll.content_size().height, n = this.pending.length;
+    if (this.mine == null || !c || this.until != null || this.lift || this.restore || this.pushed >= this.frames) return;
+    const own = this.rows.findLastIndex((r) => r.kind === "user");
+    const under = n ? [this.waits?.[n - 1]] : this.drawn().filter((i) => i >= own).map((i) => this.rows[i].px);
+    if (own < this.first && !n || under.some((h) => h == null)) return;
+    const y = c - FOOT - under.reduce((a, h) => a + h, 0);
+    if (y > this.mine + 1) { if (this.cap != null) this.cap = y; this.mine = y; }
+    if (this.pushed != null) { this.pushed = null; this.keepToEnd(); }
   }
 
   // Asked for a place, the scroll area tells it at once, and its pixels only once laid out: at the very top no row but
@@ -1370,6 +1385,8 @@ export default class Chat extends View {
       }
     }
     if (named) localStorage.setItem(NAMES, JSON.stringify(Object.fromEntries(Object.entries(names).slice(-500))));
+    // With nothing under it yet, the message moves with the end till its new top is known.
+    if (this.rows.length > before) { this.pushed = this.cap != null && (this.pending.length || own && this.rows.length > before + 1 && this.rows.at(-1).kind === "user") ? this.frames : null; this.keepToEnd(); }
     this.error = null;
     if (!before) this.tuck(cx, true);
     // New rows push old ones out above: what is read stays by its row, not by its pixels.
@@ -2668,7 +2685,7 @@ export default class Chat extends View {
     const row = this.rows[i], images = [{ row }];
     if (!row) return div();
     // Told of each draw anew, whether the height is another or not. All settings are copied to be asked for one.
-    const sized = (s) => { const h = Math.round(s.height / this.zoom); if (row.drawn !== h) (this.sizes ??= {})[i] = row.drawn = h; };
+    const sized = (s) => { row.px = s.height; const h = Math.round(s.height / this.zoom); if (row.drawn !== h) (this.sizes ??= {})[i] = row.drawn = h; };
     for (let k = i + 1; row.kind === "image" && this.rows[k] && !this.head(k); k++) if (this.look(this.rows[k]) !== "hide") images.push({ row: this.rows[k] });
     if (row.kind === "tools") {
       const names = [...row.names];
@@ -2737,7 +2754,7 @@ export default class Chat extends View {
           // above pushes into the room left over, not into the rows on screen.
           .child(v_flex().flex_none().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
             .map((el) => this.placeRows(el))
-            .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
+            .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).on_size_change((s) => { (this.waits ??= [])[k] = s.height; }).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
             // Its room is always there: the status comes and goes, and the chat would move with it.
             .when(this.until == null, (el) => el.child(h_flex().opacity(busy ? 1 : 0).w_full().max_w(900).h(FOOT).px(24).gap(8).items_center().text_size(13).text_color(t.dim)
               .when(busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child("Working…"))))

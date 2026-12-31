@@ -102,7 +102,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     a click on it scrolls through a page down.
     After a message of one's own sent at the end its answer is followed until the message reaches the top, and again
     whenever the reader comes back to the end with it on screen; a restart or an update of the chat meanwhile changes
-    nothing in that. Never with it out of view. Scrolled up, sending a message moves nothing. **[t]**
+    nothing in that, nor do rows come over the message while it waits for its turn. Never with it out of view.
+    Scrolled up, sending a message moves nothing. **[t]**
     Scrolling up, one's own message above what is read shows at the top in one line, as in Claude. It comes in as if
     it stood right above the view, by as much as is scrolled up, and goes out the same way down; a click goes to it. **[t]**
 31. Touchpad scrolling has momentum that a tap stops, as in a browser.
