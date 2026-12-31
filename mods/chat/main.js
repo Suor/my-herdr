@@ -7,7 +7,10 @@ import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watc
 import { writeFile, readFile, readdir, unlink, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
+import { setHome, SESSION, READ_PLACE, KEEP_PLACE, sessionId, TRANSCRIPT, WAIT, fence, outputLang, fileLang, CHIP, TAKEN, PICTURE, editHead, withLines, folded, editLines, PASTED, userText, words, baseName, fileName, blocks, addKeyed, toolsLine, absPath, dropStrayFence, quotePasted, linkFiles, quoted, short, chip, namedFiles, pieces, askBox } from "./core.js";
 import { Codex, COMMANDS, NO_SERVER, QUIET, SOCKET, TERMINAL, codexBox, proxy } from "./codex.js";
+
+setHome(home());
 
 // Rows drawn, newest back: a row weighs 1 and each diff line 1 more, as each costs a frame's script about a row's time.
 const DRAWN = 350;
@@ -25,127 +28,11 @@ let BOUND = false;
 
 const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 
-// pid → config dir (CLAUDE_CONFIG_DIR) → sessions/<pid>.json → projects/*/<sessionId>.jsonl
-// A terminal on another machine (`box/t1`) has its Claude and its files there.
-// Runs where the transcript is. `rows path from`: the complete lines after `from`, cut to what the chat
-// reads, after a "consumed-up-to total" line; an image keeps only its [line offset, index] to fetch it by, and its size.
-// `image path offset index`: that image's base64. `calls path 0`: the last commands Claude asked to run, whole.
-const TRANSCRIPT = `
-import base64, json, struct, sys
-mode, path, start = sys.argv[1], sys.argv[2], int(sys.argv[3])
-def images(c):
-    for b in c if isinstance(c, list) else []:
-        if b.get("type") == "image": yield b
-        elif b.get("type") == "tool_result": yield from (x for x in images(b.get("content")) if x.get("type") == "image")
-f = open(path, "rb")
-if mode == "image":
-    f.seek(start)
-    o = json.loads(f.readline())
-    print(list(images(o["message"]["content"] if "message" in o else o["attachment"]["prompt"]))[int(sys.argv[4])]["source"]["data"])
-    sys.exit()
-if mode == "calls":
-    f.seek(max(0, f.seek(0, 2) - (1 << 20)))
-    calls = []
-    for line in f:
-        try: c = (json.loads(line).get("message") or {}).get("content")
-        except ValueError: continue
-        calls += [b["input"] for b in c if b.get("type") == "tool_use" and (b.get("input") or {}).get("command")] if isinstance(c, list) else []
-    print(json.dumps([{k: c.get(k) for k in ("command", "description")} for c in calls[-8:]]))
-    sys.exit()
-# From its first bytes: the room for an image is the right one before it is loaded.
-def sides(data):
-    b = base64.b64decode(data[:64])
-    if b[:4] == b"\\x89PNG": return struct.unpack(">II", b[16:24])
-    if b[:3] == b"GIF": return struct.unpack("<HH", b[6:10])
-    if b[:4] == b"RIFF" and b[12:16] == b"VP8X": return [1 + int.from_bytes(b[i:i + 3], "little") for i in (24, 27)]
-    if b[:4] == b"RIFF" and b[12:16] == b"VP8L": n = int.from_bytes(b[21:25], "little"); return [1 + (n & 0x3fff), 1 + (n >> 14 & 0x3fff)]
-    if b[:4] == b"RIFF" and b[12:16] == b"VP8 ": return [v & 0x3fff for v in struct.unpack("<HH", b[26:30])]
-    if b[:2] != b"\\xff\\xd8": return None
-    b, i = base64.b64decode(data[:1 << 18]), 2
-    while i + 9 < len(b):
-        if 0xc0 <= b[i + 1] <= 0xcf and b[i + 1] not in (0xc4, 0xc8, 0xcc): return struct.unpack(">HH", b[i + 5:i + 9])[::-1]
-        i += 2 + int.from_bytes(b[i + 2:i + 4], "big")
-def kept(source, ref):
-    try: dim = sides(source["data"])
-    except Exception: dim = None
-    return {"media_type": source.get("media_type"), "ref": ref, "dim": dim}
-def slim(o, off):
-    t = o.get("type")
-    if t == "attachment":
-        a = o.get("attachment")
-        ok = isinstance(a, dict) and a.get("type") == "queued_command"
-        if ok:
-            for k, im in enumerate(images(a.get("prompt"))): im["source"] = kept(im.get("source") or {}, [off, k])
-        return {"type": t, "attachment": {k: a.get(k) for k in ("type", "prompt", "origin")}} if ok else None
-    if t == "system" and o.get("subtype") == "turn_duration": return {"type": t, "subtype": "turn_duration"}
-    if t == "queue-operation":
-        c = o.get("content")
-        ok = o.get("operation") in ("enqueue", "popAll") and isinstance(c, str) and not c.startswith("<task-notification>")
-        return {"type": t, "operation": o["operation"], "content": c} if ok else None
-    if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
-    c = (o.get("message") or {}).get("content")
-    for k, im in enumerate(images(c)): im["source"] = kept(im.get("source") or {}, [off, k])
-    if isinstance(c, list):
-        keep = []
-        for b in c:
-            k = b.get("type")
-            if k == "tool_result":
-                ims = list(images(b.get("content")))
-                if ims: keep.append({"type": k, "tool_use_id": b.get("tool_use_id"), "content": ims})
-            elif k == "tool_use": keep.append({"type": k, "id": b.get("id"), "name": b.get("name"), "input": {"file_path": (b.get("input") or {}).get("file_path")}})
-            elif k == "thinking": keep.append({"type": k, "thinking": b.get("thinking")})
-            else: keep.append(b)
-        c = keep
-    r, s = o.get("toolUseResult"), {"type": t, "message": {"content": c}}
-    if o.get("isApiErrorMessage"): s["isApiErrorMessage"] = True
-    if isinstance(r, dict) and "structuredPatch" in r:
-        s["toolUseResult"] = {"filePath": r.get("filePath"), "structuredPatch": r["structuredPatch"], "type": r.get("type"), "content": r.get("content") if r.get("type") == "create" else None}
-    if isinstance(r, dict) and isinstance(r.get("bashEditDiff"), dict):
-        s["toolUseResult"] = {"bashEditDiff": {"files": r["bashEditDiff"].get("files") or []}}
-    return s
-total = f.seek(0, 2)
-f.seek(start)
-at, out, size = start, [], 0
-for line in f:
-    if not line.endswith(b"\\n") or size > 4 << 20: break
-    try: o = slim(json.loads(line), at)
-    except ValueError: o = None
-    at += len(line)
-    if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
-sys.stdout.buffer.write(("%d %d\\n" % (at, total) + "\\n".join(out)).encode())
-`;
 const transcript = (machine, args, opts) => machine ? exec("hc", ["exec", "--on", machine, "python3", "-c", TRANSCRIPT, ...args], opts) : exec("python3", ["-c", TRANSCRIPT, ...args], opts);
 const machineOf = (terminal) => terminal.includes("/") ? terminal.slice(0, terminal.indexOf("/")) : null;
 const sh = (machine, script, args, opts) =>
   machine ? exec("hc", ["exec", "--on", machine, "sh", "-c", script, "_", ...args], opts) : exec("sh", ["-c", script, "_", ...args], opts);
 
-// watchFolder sees only this machine. There, one command waits for all its chats, up to 50 s: few may run at once.
-// A newer one ends the one before it. Of each chat it tells the size its transcript grew to, or the transcript of the session its Claude went on to, as after /clear.
-const WAIT = `
-import ctypes, glob, json, os, select, sys, time
-chats, end, libc = json.loads(sys.argv[1]), time.time() + 50, ctypes.CDLL(None)
-fd, me, last = libc.inotify_init1(os.O_CLOEXEC), str(os.getpid()), os.environ.get("XDG_RUNTIME_DIR", "/tmp") + "/herdr-chat-" + sys.argv[2]
-with open(last, "w") as f: f.write(me)
-def newer():
-    try: return open(last).read() not in (me, "")
-    except OSError: return True
-for d in {last, *(os.path.dirname(p) for c in chats for p in c[:2])}: libc.inotify_add_watch(fd, d.encode(), 0x2 | 0x80 | 0x100)  # modify, moved to, create
-def news(path, about, size):
-    try:
-        id = json.load(open(about))["sessionId"]
-        new = os.path.basename(path) != id + ".jsonl" and glob.glob(os.path.dirname(os.path.dirname(path)) + "/*/" + id + ".jsonl")
-        if new: return new[0]
-    except (OSError, ValueError, KeyError): pass
-    try: now = os.path.getsize(path)
-    except OSError: return None
-    return now if now != size else None
-while True:
-    found, left = [news(*c) for c in chats], end - time.time()
-    if left < 0 or newer() or any(n is not None for n in found): break
-    if select.select([fd], [], [], left)[0]: os.read(fd, 1 << 16)
-if not newer(): os.remove(last)
-print(json.dumps(found))
-`;
 // machine → {chats: session → {size, seen}, asked: those the command knows of, by: the copy that hears its end, seen, at}
 const WAITS = new Map();
 // Of this app: others may wait there for theirs.
@@ -157,15 +44,7 @@ async function sessionOf(terminal) {
   const pid = got.foreground?.name === "claude" ? got.foreground.pid : null;
   if (!pid) return null;
   const machine = machineOf(terminal);
-  const r = await sh(machine, `
-    cfg=$(tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
-    cfg=\${cfg:-$HOME/.claude}
-    # The first match: formerNames repeats old session ids after it.
-    id=$(grep -o '"sessionId":"[^"]*"' "$cfg/sessions/$1.json" | head -1 | cut -d'"' -f4)
-    [ -n "$id" ] || exit 1
-    cwd=$(grep -o '"cwd":"[^"]*"' "$cfg/sessions/$1.json" | head -1 | cut -d'"' -f4)
-    f=$(ls "$cfg"/projects/*/"$id".jsonl 2>/dev/null | head -1)
-    [ -n "$f" ] && printf '%s\\n%s\\n%s\\n' "$f" "$cwd" "$cfg/sessions/$1.json"`, [String(pid)]);
+  const r = await sh(machine, SESSION, [String(pid)]);
   const [path, cwd, about] = r.stdout.split("\n");
   return path ? { path, cwd, about, machine } : null;
 }
@@ -182,41 +61,6 @@ async function codexOf(terminal, pid, title) {
 
 // --- transcript -> rows ---------------------------------------------------------------
 
-const SKIP_USER = /^<(local-command|system-reminder|task-notification|bash-|user-prompt)/;
-
-// A code block whose fence no backtick run inside can close.
-const fence = (s, lang = "") => { const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}${lang}\n${s}\n${f}`; };
-
-// Output whose format the command tells for sure: a file shown by `cat`, `head` and the like, a diff. Anything else stays plain.
-// The highlighter knows a language by its name or its file extension: these are only extensions it lacks.
-const LANGS = { mk: "makefile", nut: "js" };
-const SHEBANG = { perl: "perl", python: "python", python3: "python", bash: "sh", sh: "sh", zsh: "sh", node: "js", ruby: "ruby" };
-function outputLang(cmd, text) {
-  if (/^git\s+(diff|show)\b/.test(cmd ?? "")) return "diff";
-  const args = cmd?.match(/^(?:cat|head|tail|bat|less|more)\s+(.+)$/)?.[1].split(/\s+/).filter((a) => !/^-|^\d+$/.test(a));
-  if (!args?.length) return "";
-  return fileLang(args[args.length - 1]) || SHEBANG[text?.match(/^#!(?:\S*\/)?(?:env\s+)?(\w+)/)?.[1]] || "";
-}
-function fileLang(file) {
-  const name = baseName(file), dot = name.lastIndexOf(".");
-  if (/^(GNU)?makefile$/i.test(name)) return "makefile";
-  return dot > 0 ? LANGS[name.slice(dot + 1).toLowerCase()] ?? name.slice(dot + 1).toLowerCase() : "";
-}
-
-// A file edit reads as in Claude's terminal: numbered lines, removed and added ones on red and green.
-const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-// As many lines as Claude's terminal shows: the rest is counted, not drawn.
-const WROTE = 9, DIFF = 20, SHOWN = 200;
-// An image named in a message: "[Image #2]" as Claude records it, "[Image 2]" as the input wrote it.
-const CHIP = /\[Image #?(\d+)\]/g;
-// What Claude takes as an image from its path, and what shows as one here.
-const TAKEN = /\.(png|jpe?g|gif|webp)$/i, PICTURE = /\.(png|jpe?g|gif|webp|svg)$/i;
-function editHead({ file, hunks, content, shell }, cwd) {
-  const path = cwd && file.startsWith(cwd + "/") ? file.slice(cwd.length + 1) : file;
-  if (content != null) return [["Write(", path, ")"], `Wrote ${plural(content.split("\n").length, "line")}`];
-  const n = (c) => hunks.reduce((s, h) => s + h.lines.filter((l) => l[0] === c).length, 0);
-  return [shell ? [`${shell} `, path, ""] : ["Update(", path, ")"], null, n("+"), n("-")];
-}
 // How each kind of diff shows: "diff", "head" (its header line, opened by a click) or "hide". Kept by Herdr for every chat.
 const DIFFS = "chat.diffs", SHOW = { edit: "diff", write: "diff", shell: "diff", outside: "diff", read: "diff" }, STRICT = ["diff", "head", "hide"];
 const KINDS = [["edit", "Claude's edits"], ["write", "New files"], ["shell", "By commands"], ["outside", "Outside the project"]];
@@ -226,157 +70,12 @@ const LOOKS = [["diff", "Diff"], ["head", "Header"], ["hide", "Hide"]];
 const SETTINGS = [["Images in the chat", [["read", "Read, not mentioned"]], [["diff", "Show"], ["hide", "Hide"]]], ["Diffs in the chat", KINDS, LOOKS]];
 let showsSet = 0; // how many times it was changed here
 const diffsShown = () => ({ ...SHOW, ...herdr.shared(DIFFS) });
-// Worked out as the row is read: word marks for a whole chat don't fit in a frame's time.
-const withLines = (row, full) => Object.assign(row, { full, lines: editLines(row, full) });
-// How many lines an edit draws folded, without working them out: rows weigh this much whether drawn yet or opened.
-const folded = (row) => Object.assign(row, { size: row.content != null ? Math.min(row.content.split("\n").length, WROTE + 1)
-  : Math.min(row.hunks.reduce((n, h) => n + 1 + h.lines.length, -1), DIFF + 1) });
-function editLines({ hunks, content }, full) {
-  const cut = (lines, max) => lines.length <= max ? lines : !full ? [...lines.slice(0, max), { kind: "…", more: true, text: `… +${lines.length - max} lines` }]
-    : [...lines.slice(0, SHOWN), { kind: "…", more: true, text: lines.length > SHOWN ? `… +${lines.length - SHOWN} lines, fewer` : "… fewer lines" }];
-  if (content != null) return cut(content.split("\n").map((text, i) => ({ kind: " ", n: i + 1, text })), WROTE);
-  return cut(hunks.flatMap((h, k) => {
-    let o = h.oldStart, n = h.newStart;
-    const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
-    // Removed lines and the added ones right after them pair up in order, to mark the words that changed.
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].kind !== "-" || lines[i - 1]?.kind === "-") continue;
-      let d = i; while (lines[d]?.kind === "-") d++;
-      let a = d; while (lines[a]?.kind === "+") a++;
-      for (let j = 0; j < Math.min(d - i, a - d); j++) [lines[i + j].parts, lines[d + j].parts] = wordDiff(lines[i + j].text, lines[d + j].text) ?? [];
-    }
-    return k ? [{ kind: "…", text: "…" }, ...lines] : lines;
-  }), DIFF);
-}
 // Each side of a diff takes its file's colors, context lines the new side's; a line splits where its color or a changed word does.
 // Code reads as in Claude's terminal, dark in either theme: its red and green lines, changed words a step brighter.
 const CODE = { bg: "#17191d", fg: "#f8f8f2", dim: "#7d828c", selection: "#3a5a8c" };
 const diffColor = (kind) => kind === "+" ? { line: "#022800", word: "#0f5a0a" } : { line: "#3d0100", word: "#7a1410" };
-const TOKEN = /\s+|\w+|[^\w\s]/gu;
-// Each side as [token, changed] by the longest common run of tokens; null for lines too unlike to mark word by word.
-function wordDiff(a, b) {
-  const x = a.match(TOKEN) ?? [], y = b.match(TOKEN) ?? [];
-  if (x.length * y.length > 4000) return null;
-  const L = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1));
-  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
-  const pa = [], pb = [];
-  let i = 0, j = 0, shared = 0;
-  while (i < x.length || j < y.length) {
-    if (i < x.length && j < y.length && x[i] === y[j]) { shared += /\S/.test(x[i]); pa.push([x[i++], false]); pb.push([y[j++], false]); }
-    else if (j < y.length && (i === x.length || L[i][j + 1] >= L[i + 1][j])) pb.push([y[j++], true]);
-    else pa.push([x[i++], true]);
-  }
-  const words = (t) => t.filter((w) => /\S/.test(w)).length;
-  return shared >= 0.4 * Math.max(words(x), words(y)) ? [pa, pb] : null;
-}
-
-// `!cmd` typed at Claude's prompt: the command reads as the person's message, its output as a block on Claude's side.
-function shellRow(s) {
-  const cmd = s.match(/^<bash-input>([\s\S]*)<\/bash-input>/)?.[1].trim();
-  if (cmd) return { kind: "user", text: /[\n`]/.test(cmd) ? fence(`! ${cmd}`) : `\`! ${cmd}\``, cmd };
-  const out = s.match(/^<bash-stdout>([\s\S]*?)<\/bash-stdout><bash-stderr>([\s\S]*?)<\/bash-stderr>/);
-  if (!out) return null;
-  const text = [out[1], out[2]].filter((x) => x.trim()).join("\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-  return text.trim() ? { kind: "shell", text } : "";
-}
-
-// What Claude records in the person's name when stopped.
-const STOPPED = /^\[Request interrupted by user( for tool use)?\]$/;
-
-const PASTED = /<pasted_content id="[^"]*">\n?([\s\S]*?)\n?<\/pasted_content id="[^"]*">/g;
-
-function userText(s) {
-  const cmd = s.match(/<command-name>([^<]*)<\/command-name>(?:[\s\S]*?<command-args>([^<]*)<\/command-args>)?/);
-  if (cmd) return `${cmd[1]} ${cmd[2] ?? ""}`.trim();
-  s = s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
-  // Claude Code wraps pasted text in tags.
-  s = s.replace(PASTED, "$1");
-  // Lines break where the person broke them, which markdown would run together; a quote ends on its own line.
-  s = s.split(/(^```[\s\S]*?^```)/m).map((p, k) => k % 2 ? p : p.replace(/^(>.*)\n(?!>|\n)/gm, "$1\n\n").replace(/([^\n])\n(?=[^\n])/g, "$1  \n")).join("");
-  return SKIP_USER.test(s) ? "" : s;
-}
-
-// A message by its words: Claude's records lay it out and number its images in their own way.
-const words = (s) => (userText(s) || s).replace(CHIP, "[Image]").replace(/\s+/g, "");
-
-const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
-const fileName = (p) => baseName(p.replace(/\/+$/, ""));
-const blocks = (c) => typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
-const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.source?.ref, dim: b.source?.dim, media: b.source?.media_type, user: true });
-
-// One record → rows appended to `rows`: {kind: user|text|thinking|tools|image, ...}.
-function addRecord(rows, o) {
-  // Claude's turn is over: background shells keep its status "working", but nothing more is coming.
-  if (o.type === "system") {
-    if (o.subtype === "turn_duration") { rows.idle = true; const last = rows.findLast((r) => r.kind === "text" || r.kind === "user"); if (last?.kind === "text") last.final = true; }
-    return;
-  }
-  if (o.isSidechain || o.isMeta || o.isCompactSummary) return;
-  // A message sent while Claude works is recorded where it took it in, as an attachment.
-  const a = o.attachment;
-  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human") {
-    const parts = blocks(a.prompt), text = userText(parts.filter((b) => b.type === "text").map((b) => b.text).join("\n")), pics = parts.filter((b) => b.type === "image").map(userPic);
-    if (text) rows.push({ kind: "user", text, ...(pics.length > 0 && { pics }) }); else rows.push(...pics);
-  }
-  const m = o.message;
-  if (!m) return;
-  rows.idle = false;
-  const e = o.toolUseResult;
-  if (o.type === "user" && e?.structuredPatch && (e.structuredPatch.length || e.type === "create"))
-    rows.push(folded({ kind: "edit", file: e.filePath, hunks: e.structuredPatch, content: e.type === "create" ? (e.content ?? "").replace(/\n$/, "") : null }));
-  // A shell command that changed files gets their diffs too, as Claude's terminal shows under it.
-  if (o.type === "user") for (const f of e?.bashEditDiff?.files ?? []) if (f.hunks?.length)
-    rows.push(folded({ kind: "edit", file: f.filePath, hunks: f.hunks, content: null, shell: f.created ? "Created" : f.deleted ? "Deleted" : "Updated" }));
-  let said, pics = [];
-  for (const b of blocks(m.content)) {
-    if (o.type === "user") {
-      if (b.type === "text") {
-        const t = STOPPED.test(b.text) ? { kind: "stopped" } : shellRow(b.text) ?? userText(b.text);
-        if (t?.cmd) rows.cmd = t.cmd;
-        if (t?.kind === "shell") t.lang = outputLang(rows.cmd, t.text);
-        if (t?.kind) rows.push(t); else if (t) rows.push(said = { kind: "user", text: t });
-      }
-      else if (b.type === "image") pics.push(userPic(b));
-      else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") {
-        const read = { kind: "image", data: c.source?.data, ref: c.source?.ref, dim: c.source?.dim, media: c.source?.media_type, path: rows.reads?.get(b.tool_use_id), at: rows.length };
-        rows.push(read);
-        (rows.read ??= []).push(read);
-      }
-    } else if (o.type === "assistant") {
-      if (b.type === "text" && b.text.trim()) {
-        // Images read before that the answer names, each file as last read: they go from there to their paragraph.
-        const last = new Map((rows.read ?? []).filter((r) => r.path && b.text.includes(baseName(r.path))).map((r) => [r.path, r]));
-        const images = [...last.values()].filter((r) => !r.named);
-        for (const r of images) { r.named = true; (rows.leaving ??= []).push(r); }
-        rows.push(o.isApiErrorMessage ? { kind: "text", text: `⚠ ${b.text}`, images, error: true } : { kind: "text", text: dropStrayFence(b.text), images });
-      }
-      else if (b.type === "thinking" && b.thinking?.trim()) rows.push({ kind: "thinking", text: b.thinking });
-      else if (b.type === "tool_use") {
-        if (b.name === "Read") (rows.reads ??= new Map()).set(b.id, b.input?.file_path);
-        const last = rows[rows.length - 1];
-        if (last?.kind === "tools") last.names.push(b.name); else rows.push({ kind: "tools", names: [b.name] });
-      }
-    }
-  }
-  // A message's own images show in it, as they did in the input; alone they are a row of their own.
-  if (said && pics.length) said.pics = pics; else rows.push(...pics);
-}
-
-function toolsLine(names) {
-  const n = new Map();
-  for (const x of names) n.set(x, (n.get(x) ?? 0) + 1);
-  return [...n].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
-}
 
 // --- markdown helpers -------------------------------------------------------------------
-
-const PATHLIKE = /^(~\/|\/|\.{1,2}\/)?[\w.@~-]+(\/[\w.@~-]+)*\.[\w~]+(:\d+(:\d+)?)?$|^(~|\/)[\w.@~\/-]+$/;
-
-function absPath(p, cwd) {
-  if (p.startsWith("~/")) return home() + p.slice(1);
-  if (p.startsWith("/")) return p;
-  return `${cwd}/${p}`;
-}
 
 // Claude also names files relative to a folder above its own, the parent of a directory it was added.
 async function locate(machine, abs, cwd) {
@@ -392,50 +91,6 @@ async function fetchFile(machine, abs, cwd, file) {
   if (r.code !== 0) throw new Error(r.stderr);
 }
 
-// A bare fence that never closes is a stray closer, as after ```bash nested in ```markdown with three backticks
-// each: it would turn the rest of the message into code.
-function dropStrayFence(md) {
-  const lines = md.split("\n");
-  let open = null;
-  for (const [i, line] of lines.entries()) {
-    const m = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (!m) continue;
-    if (!open) open = { i, fence: m[1], info: m[2].trim() };
-    else if (m[1][0] === open.fence[0] && m[1].length >= open.fence.length && !m[2].trim()) open = null;
-  }
-  if (open && !open.info) lines.splice(open.i, 1);
-  return lines.join("\n");
-}
-
-// "> " typed and then code pasted marks only its first line: the code's other lines, blank ones inside it
-// included, join the quote as one fenced block, which markdown would otherwise end at them.
-function quotePasted(md) {
-  const lines = md.split("\n"), out = [];
-  for (let i = 0; i < lines.length; i++) {
-    // Pasted paragraphs: single blank lines between them, and a wider gap where the message goes on.
-    if (/^> {0,3}\S/.test(lines[i]) && (i === 0 || !lines[i - 1].startsWith(">"))) {
-      let end = i + 1;
-      while (end < lines.length && !lines[end].startsWith(">") && !(!lines[end].trim() && !lines[end + 1]?.trim())) end++;
-      if (end < lines.length - 1 && !lines[end].trim() && lines.slice(i + 1, end).some((l) => !l.trim())) {
-        out.push(lines[i], ...lines.slice(i + 1, end).map((l) => (l.trim() ? `> ${l}` : ">")));
-        i = end - 1;
-        continue;
-      }
-    }
-    if (!/^> {5,}\S/.test(lines[i])) { out.push(lines[i]); continue; }
-    const code = [lines[i].slice(2)];
-    for (let k = i + 1; k < lines.length && !lines[k].startsWith(">"); k++) {
-      const next = lines.slice(k).find((l) => l.trim());
-      if (!/^ {4,}\S/.test(lines[k].trim() ? lines[k] : next ?? "")) break;
-      code.push(lines[k]);
-      i = k;
-    }
-    const cut = Math.min(...code.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
-    out.push("> ```", ...code.map((l) => `> ${l.slice(cut)}`), "> ```");
-  }
-  return out.join("\n");
-}
-
 // `path:line` code spans become links; links with a non-web target point at files.
 // What a search looks for: its words in a row, whatever their case and the Markdown marks between them.
 const findRe = (q) => new RegExp(q.trim().split(/\s+/).map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("[*_`~]*\\s+[*_`~]*"), "giu");
@@ -445,24 +100,6 @@ function findIn(src, re) {
   return [...src.matchAll(re)].map((m) => [m.index, m.index + m[0].length]).filter(([a, b]) => !urls.some(([x, y]) => a < y && b > x));
 }
 const FOUND = { text: ["#ffd54a80", "#ff8c1acc"], code: ["#7a6200", "#c25700"] };
-
-function linkFiles(md, cwd) {
-  const parts = md.split(/(```[\s\S]*?```)/);
-  return parts.map((part, i) => i % 2 ? part : part
-    // Markdown itself makes links only of web addresses.
-    .replace(/`[^`\n]+`|(?<=^|[\s*]|(?<!\])\()file:\/\/\/[^\s<>`)]*[^\s<>`).,;:!?*](?![^[\]\n]*\]\()/gm, (m) => m[0] === "`" ? m : `[${m.replace(/[_*~]/g, "\\$&")}](${m})`)
-    .replace(/(?<!\[)`((?:https?|file):\/\/[^\s`]+)`(?!\])/g, (_m, u) => `[\`${u}\`](${u.replace(/\(/g, "%28").replace(/\)/g, "%29")})`)
-    .replace(/(?<!\[)`([^`\n]+)`(?!\])/g, (m, p) => PATHLIKE.test(p) && p.includes("/") || /\.\w+:\d+$/.test(p) ? `[\`${p}\`](file://${encodeURI(absPath(p, cwd))})` : m)
-    .replace(/\]\((?!https?:|mailto:|file:|#)([^)\s]+)\)/g, (_m, p) => `](file://${encodeURI(absPath(p.replace(/^<|>$/g, ""), cwd))})`)
-  ).join("");
-}
-
-const IMAGE = /!\[[^\]]*\]\(<?((?:~|\/)[^)>\s]+\.(?:png|jpe?g|gif|webp|svg))>?\)/g;
-// An image file named by its path in a code span: shown too, when the file is there.
-const NAMED_IMAGE = /`([^`\s]*\/[^`\s]+\.(?:png|jpe?g|gif|webp))`/g;
-
-// A sound file an answer names: in a code span, a link, or by its `file://` address.
-const NAMED_SOUND = /(?:`|\]\(<?)(?:file:\/\/)?((?!https?:)[^`()<>\s]*\/[^`()<>\s]+\.(?:wav|mp3|og[ga]|opus|flac|m4a|aac))[`>)]|file:\/\/(\/[^\s<>`)]+\.(?:wav|mp3|og[ga]|opus|flac|m4a|aac))/g;
 
 // What plays, whichever chat shows it: { file, at, since }, seconds and when it started from there.
 let SOUND = null;
@@ -488,60 +125,6 @@ function pauseSound() {
   HEARD.set(SOUND.file, soundAt(SOUND.file));
   SOUND = null;
   exec("sh", ["-c", HUSH, "_", `${CACHE}/playing`]).catch(() => {});
-}
-
-// A path in the person's message, dropped or typed: quoted when it has spaces.
-const NAMED = /(?<=^|\s|(?<!\])\()(?:'((?:~|\/)[^'\n]+)'|"((?:~|\/)[^"\n]+)"|((?:~\/|\/)[^\s'"`)]*[^\s'"`).,;:!?]))/gm;
-// "/api/users" is prose: a path has an extension or starts where files live.
-const isFile = (p) => /^(~|\/(home|tmp|var|etc|usr|opt|mnt|media|run|root|srv))\/./.test(p) || /^\/.*\.\w+(:\d+){0,2}$/.test(p);
-const quoted = (p) => !/[\s'"]/.test(p) ? p : p.includes("'") ? `"${p}"` : `'${p}'`;
-const short = (s, max) => s.length <= max ? s : `${s.slice(0, Math.ceil(max / 2) - 1)}…${s.slice(-Math.floor(max / 2))}`;
-// No-break spaces pad the chip inside its highlight, as the input's token is padded; no-break hyphens keep it on one line.
-const chip = (s) => `\u2060\u00a0${s.replace(/[\\`*_~[\]<>]/g, "\\$&").replace(/ /g, "\u00a0").replace(/-/g, "\u2011")}\u00a0\u2060`;
-
-// The files a message names, each path in it a chip that opens the file.
-function namedFiles(text) {
-  const files = new Set();
-  const md = text.split(/(```[\s\S]*?```|`[^`\n]+`)/).map((part, i) => i % 2 ? part : part.replace(NAMED, (m, a, b, c) => {
-    const path = a ?? b ?? c;
-    if (!isFile(path)) return m;
-    files.add(path);
-    const url = encodeURI(absPath(path)).replace(/[()]/g, (x) => x === "(" ? "%28" : "%29");
-    return `[${chip(short(fileName(path), 40))}](file://${url})`;
-  })).join("");
-  // More is a pasted log or traceback, which reads as it is.
-  return files.size > 8 ? { md: text, files: [] } : { md, files: [...files] };
-}
-
-// Splits markdown around ```mermaid blocks, ![](local image) references and the image rows it names.
-function pieces(md, images = []) {
-  const out = [], left = [...images], heard = new Set();
-  let at = 0;
-  for (const m of md.matchAll(/```mermaid\n([\s\S]*?)```/g)) {
-    textPieces(out, md.slice(at, m.index), left, heard);
-    out.push({ mermaid: m[1] });
-    at = m.index + m[0].length;
-  }
-  textPieces(out, md.slice(at), left, heard);
-  if (left.length) out.push({ images: left.map((row) => ({ row })) });
-  return out;
-}
-
-// Images go after the paragraph that references them, in one row, so its text reads unbroken; a sound's player, at its first mention.
-function textPieces(out, md, left, heard) {
-  for (const para of md.split(/(?<=\n[ \t]*\n)/)) {
-    const files = [];
-    const text = para.replace(IMAGE, (_m, file) => { files.push({ file }); return ""; });
-    for (const row of left.filter((r) => para.includes(baseName(r.path)))) { files.push({ row }); left.splice(left.indexOf(row), 1); }
-    const shown = (file) => files.some((f) => baseName(f.file ?? f.row.path) === baseName(file));
-    for (const [, file] of text.matchAll(NAMED_IMAGE)) if (!shown(file)) files.push({ file, named: true });
-    const last = out[out.length - 1];
-    if (last?.md != null) last.md += text;
-    else if (text.trim()) out.push({ md: text });
-    if (files.length) out.push({ images: files });
-    const sounds = [...para.matchAll(NAMED_SOUND)].map(([m, a, b]) => { try { return m.includes("file://") ? decodeURI(a ?? b) : a; } catch { return a ?? b; } }).filter((f) => !heard.has(f) && heard.add(f));
-    if (sounds.length) out.push({ sounds });
-  }
 }
 
 // The terminal's last rows as text, and the row they begin at. Null without a view of it.
@@ -594,70 +177,6 @@ function offsetAt(box, cell) {
     at += (c.text || " ").length;
   }
   return Math.min(at, box.draft.length);
-}
-
-// The dialog Claude waits on (a question or a permission) lives only on screen: a rule, what it is about, what is to be
-// run between two dashed rules, the question, its options ("❯" marks the current one) with indented details, the keys.
-// One taller than the terminal has its top cut, so it is told from the bottom up. `waits`: Claude says it waits.
-function askBox(terminal, waits) {
-  const { texts } = lastRows(terminal, 100) ?? {};
-  if (!texts) return null;
-  const width = Math.max(...texts.map((s) => s.length));
-  // A dialog's top is a ─ or ▔ rule; the prompt box's starts with "❯", and isn't one.
-  const a = texts.findLastIndex((s) => /^[─▔]{8,}$/.test(s));
-  if (texts[a + 1]?.startsWith("❯") || a < 0 && !waits) return null;
-  let rest = texts.slice(a + 1);
-  const dashes = rest.flatMap((s, i) => /^\s*╌{8,}$/.test(s) ? [i] : []), end = dashes.at(-1), start = dashes.at(-2) ?? -1;
-  const [title, ...about] = end == null || start < 0 ? [] : rest.slice(0, start).map((s) => s.trim()).filter(Boolean);
-  const body = end == null ? null : rest.slice(start + 1, end).map((s) => s.replace(/^ (│ ?)?/, "")).join("\n");
-  if (end != null) rest = rest.slice(end + 1);
-  // A request nobody answers is refused by Claude Code itself: it tells when, maybe over two lines.
-  let blocks = null;
-  const b = rest.findIndex((s) => /automatically block this request in/.test(s));
-  if (b >= 0) {
-    const n = /session/.test(rest[b]) ? 1 : 2;
-    blocks = rest.slice(b, b + n).map((s) => s.trim()).join(" ").match(/request in (.+?)(?:,|\.?$)/)?.[1] ?? "";
-    rest.splice(b, n);
-  }
-  const NUMBERED = /^(\s*(?:❯\s*)?)(\d+\.|▸)\s+(.*)$/;
-  // With no numbers the options are the lines in a column with the current one.
-  let option = (s) => s.match(NUMBERED);
-  if (!rest.some(option)) {
-    const at = rest.findIndex((s) => /^\s*❯\s+\S/.test(s)), col = rest[at]?.search(/[^\s❯]/);
-    if (at >= 0 && waits) {
-      let k = at;
-      while (rest[k - 1]?.trim()) k--;
-      const under = new Set();
-      for (; rest[k]?.trim(); k++) if (rest[k].search(/[^\s❯]/) === col) under.add(rest[k]);
-      option = (s) => under.has(s) ? [s, s.slice(0, col), "", s.slice(col)] : null;
-    }
-    else if (!waits || !rest.some((s) => s.trim())) return null;
-    // No options at all: it is shown as it is, to be answered by keys or in the terminal.
-    else return { raw: (body == null ? rest : texts.slice(a + 1)).map((s) => s.replace(/^ /, "")).join("\n").replace(/^\n+|\s+$/g, ""), options: [], current: 0, tail: [], blocks };
-  }
-  const lead = [], options = [], tail = [];
-  let current = 0, last = "";
-  for (const s of rest) {
-    const m = option(s), opt = options.at(-1), text = s.trim();
-    if (m) {
-      if (m[1].includes("❯")) current = options.length;
-      // "Opus 5.5 ✔     For complex work", "Yes, and switch to auto mode · auto mode handles…": the label, then what it means.
-      const [label, ...more] = m[3].split(/\s{2,}| · /);
-      options.push({ num: m[2] === "▸" ? "" : m[2], label, more });
-    }
-    else if (!opt) lead.push(text);
-    else if (/^\s{4,}\S/.test(s)) {
-      // Wrapped, as its first word didn't fit, it goes on with the line before.
-      const wrapped = last.length + 1 + text.split(" ")[0].length > width - 1;
-      if (!wrapped) opt.more.push(text); else if (opt.more.length) opt.more[opt.more.length - 1] += ` ${text}`; else opt.label += ` ${text}`;
-    }
-    else if (text && !/^[↑↓] \d+ more/.test(text)) tail.push(text.split(" · ").filter((k) => !/^ctrl\+x r /.test(k)).join(" · "));
-    last = s;
-  }
-  // A question of several tabs begins with them.
-  const tabs = /^Ask\s{2,}/.test(lead[0] ?? "") ? lead.shift().split(/\s{2,}/).slice(1).join(" · ") : null;
-  const paras = lead.join("\n").trim().split(/\n{2,}/), q = paras.findLastIndex((p) => p.endsWith("?")), at = q < 0 ? paras.length - 1 : q;
-  return { title: title ?? tabs, about: about.join(" "), body, cut: a < 0 && start < 0 && body != null, notes: paras.slice(0, at).join("\n\n"), question: paras[at], more: paras.slice(at + 1).join("\n\n"), options, current, tail, blocks };
 }
 
 // --- the view ---------------------------------------------------------------------------
@@ -929,6 +448,7 @@ export default class Chat extends View {
         const place = this.scroll.place?.();
         this.view = { y: this.scroll.offset().y, h: this.scroll.viewport_size().height, c: this.scroll.content_size().height, w: this.scroll.viewport_size().width, place, row: this.drawn()[place?.[1]?.[0]] };
         // A chat behind its terminal has no layout to tell: its zeros would wipe the place.
+        if (this.session?.path && this.view.h > 0 && Date.now() - this.readHere < 3000) this.tellPlace(cx);
         if (this.session?.path && this.view.h > 0) savePos(this.session.key ?? this.session.path, { ...this.view, first: this.first, until: this.until, unseen: Boolean(this.unseen), n: this.rows.length, fresh: this.fresh, own: this.followed() });
       }
       // A read or a watch that never comes back would freeze the chat: past their timeouts, reading starts over.
@@ -961,7 +481,9 @@ export default class Chat extends View {
       if (viewed && this.viewed === false) this.takeDraft(terminal, cx);
       if (terminal) this.saveDraft(terminal);
       this.viewed = viewed;
+      const wasShown = this.onScreen;
       this.onScreen = viewed && this.shown();
+      if (this.onScreen && (!wasShown || Date.now() - this.placeAt > 10000)) this.lookPlace(cx);
       if (this.onScreen) exists(`${CACHE}/updating`).then((on) => { if (on !== Boolean(this.updating)) { this.updating = on; cx.notify(); } });
       // A narrower pane makes the rows taller: a chat on screen at the bottom follows within a frame.
       // Hidden, it has no layout to follow, and many open chats would keep the app busy.
@@ -986,7 +508,7 @@ export default class Chat extends View {
       // A command may start no turn.
       if (this.starting && (status === "working" || Date.now() - this.starting > 3000)) { this.starting = null; cx.notify(); }
       // Reading the screen takes milliseconds: only the shown copy looks, and only while Claude waits on a dialog.
-      const ask = !terminal || !viewed || !this.shown() ? null : this.session?.agent === "codex" ? this.codexAsk(status) : status === "blocked" || this.ask ? askBox(terminal, status === "blocked") : null;
+      const ask = !terminal || !viewed || !this.shown() ? null : this.session?.agent === "codex" ? this.codexAsk(status) : status === "blocked" || this.ask ? askBox(lastRows(terminal, 100)?.texts, status === "blocked") : null;
       if (JSON.stringify(ask) !== JSON.stringify(this.ask)) {
         // A dialog takes the keyboard while the input is hidden; its end, or its "Type something" option, gives it back.
         const mine = focused()?.pane === pane;
@@ -1365,7 +887,7 @@ export default class Chat extends View {
     const back = [];
     for (const line of lines) if (line) try {
       const o = JSON.parse(line);
-      if (o.type === "queue-operation") this.queueChanged(o, back); else addRecord(this.rows, o);
+      if (o.type === "queue-operation") this.queueChanged(o, back); else addKeyed(this.rows, o);
     } catch {}
     if (this.rows.length > before) this.log("rows", { from: before, kinds: this.rows.slice(before).slice(-50).map((r) => r.kind).join(" ") });
     if (back.length) this.giveBack(back, cx);
@@ -1683,7 +1205,7 @@ export default class Chat extends View {
   drawBar() {
     const at = this.grip(), t = theme();
     if (!at) return div();
-    const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share); this.drag.at = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
+    const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share); this.drag.at = this.readHere = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
     // The mouse is in the window's pixels, the bar in zoomed ones.
     const down = (e) => e.local_position.y * at.h / e.bounds.height;
     return div().id("bar").absolute().top(0).right(0).w(14).h(at.h).cursor_default()
@@ -1744,12 +1266,44 @@ export default class Chat extends View {
         .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx)))));
   }
 
-  goToRow(i, cx) {
+  turn(dir, cx) { this.readHere = Date.now(); this.page(dir, cx); }
+
+  // Told once the reader moves here: a chat that only follows its answer must not take the place read elsewhere.
+  tellPlace(cx) {
+    if (this.telling) return;
+    this.telling = cx.timer.after(1000, () => {
+      this.telling = null;
+      const { path, machine } = this.session ?? {}, row = this.rows[this.view.row];
+      if (!path || !row?.key) return;
+      const place = { key: row.key, share: this.view.place[1][1], end: this.atBottom(), last: this.rows.at(-1).key, time: Date.now(), by: "desktop" };
+      sh(machine, KEEP_PLACE, [sessionId(path), JSON.stringify(place), "desktop"]);
+    });
+  }
+
+  async lookPlace(cx) {
+    this.placeAt = Date.now();
+    const { path, machine } = this.session ?? {};
+    if (!path) return;
+    const place = JSON.parse((await sh(machine, READ_PLACE, [sessionId(path)])).stdout || "null");
+    const phone = place?.by === "phone" && place.time !== this.wentTo && !this.telling ? place : null;
+    if (phone?.time !== this.phone?.time) { this.phone = phone; this.drawSoon(); }
+  }
+
+  // The chat on screen never moves by itself: a click takes the reader where they stopped on the phone.
+  goToPhone(cx) {
+    const place = this.phone, i = this.rows.findIndex((r) => r.key === place.key);
+    this.phone = null;
+    this.wentTo = place.time;
+    if (place.end || i < 0) this.page(Infinity, cx); else this.goToRow(i, cx, place.share);
+    cx.notify();
+  }
+
+  goToRow(i, cx, share = 0) {
     this.stick = false; this.cap = this.minH = this.target = null;
     if (i < this.first || i >= this.end()) this.drawAround(i);
     this.syncViews(cx);
     this.first = this.firstDrawn();
-    this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(i), 0]]);
+    this.scroll.go_to_place([[0, 0], [this.drawn().indexOf(i), share]]);
     cx.notify();
   }
 
@@ -2850,9 +2404,9 @@ export default class Chat extends View {
     const busy = ((this.status === "working" || this.starting) && !this.rows.idle) || this.pending.length > 0;
     return v_flex().id("chat").key_context((this.upTakes = this.canUnqueue()) ? "Chat Unqueue" : "Chat").track_focus(this.focus).size_full()
       .on_drop((e, cx) => this.drop(e.paths, cx))
-      .on_action("chat_pageup", (_e, cx) => this.page(-1, cx))
-      .on_action("chat_pagedown", (_e, cx) => this.page(1, cx))
-      .on_action("chat_ctrl-end", (_e, cx) => this.page(Infinity, cx))
+      .on_action("chat_pageup", (_e, cx) => this.turn(-1, cx))
+      .on_action("chat_pagedown", (_e, cx) => this.turn(1, cx))
+      .on_action("chat_ctrl-end", (_e, cx) => this.turn(Infinity, cx))
       .on_action("chat_escape", (_e, cx) => { if (this.find) this.closeFind(cx); else if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab"))
       // The input's own Enter would first break the line at the cursor.
       .on_action("chat_enter", (_e, cx) => { if (this.finding) this.findUp(cx); else this.send(cx); })
@@ -2879,7 +2433,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.readHere = Date.now(); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
@@ -2906,6 +2460,8 @@ export default class Chat extends View {
             .bg(t.raised).border_1().border_color(t.input).text_color(t.dim).text_size(13).child("Updating…")))
           .when((Boolean(this.unseen) || this.until != null || this.waitsBelow()) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child((this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
+          .when(Boolean(this.phone) && !this.quit, (el) => el.child(div().id("phone").absolute().left(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
+            .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child("Go on from the phone").on_click((_e, cx) => this.goToPhone(cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))
           // Over the rows, as Claude's own list is: the chat neither shrinks nor moves.

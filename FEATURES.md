@@ -123,6 +123,9 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 35. The place is remembered from both the top and the bottom across restarts, so the height is known up front and
     the chat fills in from the end without flicker.
     Opened on a busy machine, it is at its place all the same, and goes on showing what comes. **[t]**
+58. A session is read from one place on every device: opened on the phone it is where the desktop's reader stopped, and
+    the other way round a chat on screen stays still and offers "Go on from the phone". Only a person's own scrolling
+    sets the place, not a chat that follows its answer.
 
 ## Reading and speed (`mods/chat`)
 

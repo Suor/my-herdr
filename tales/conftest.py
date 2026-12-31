@@ -75,6 +75,8 @@ class Chat:
         self.saves = dir / "saves"
         self.saves.mkdir()
         env["HERDR_SHOT_SAVE"] = str(self.saves)
+        # Where a session is read is kept outside the app: not among the person's own.
+        env["XDG_STATE_HOME"] = str(dir / "state")
         env["PATH"] = f"{dir / 'bin'}:{env['PATH']}"
         self.p = subprocess.Popen([harness, "mods::shot::shot", "--exact", "--ignored", "--nocapture"], env=env, cwd=HERDR,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
