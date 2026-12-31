@@ -1,17 +1,19 @@
 """Taking queued messages back: ../FEATURES.md 51."""
 import json
+import shutil
 
 import pytest
 from PIL import Image
+from conftest import MOD
 from records import *
-from tale_scroll import at_end
 from tale_input import PANE
+from tale_scroll import at_end, new_badge
 
 LONG = "\n".join(f"line {i}" for i in range(14))
 
 
-def working(chat):
-    c = chat(session(user("go"), say("on it")), pane="p1", terminal="t1")
+def working(chat, **props):
+    c = chat(session(user("go"), say("on it")), pane="p1", terminal="t1", **props)
     c.step("state", "panes", [{**PANE, "status": "working"}])
     c.step("state", "focused", {"pane": "p1", "tab": "a"})
     return c
@@ -206,6 +208,127 @@ def test_enter_waits_for_the_messages_to_be_back(chat):
     assert (kept, c.probe()["pending"]) == ("mine", ["one\nmine"])
 
 
+def unreachable(c):
+    """The terminal takes nothing till the returned file is there; then what is sent is in the returned list."""
+    route, log = c.dir / "route", c.dir / "taken"
+    (c.dir / "bin/hc").write_text(f"""#!/bin/sh
+[ -e {route} ] || {{ echo '{{"error":{{"message":"no route"}}}}' >&2; exit 1; }}
+[ "$1" != send ] || echo "$*" >> {log}
+""")
+    return route, lambda: log.read_text().splitlines() if log.exists() else []
+
+
+def test_a_message_waits_as_long_as_it_takes_to_be_sent_and_what_is_typed_stays(chat):
+    c = working(chat)
+    route, taken = unreachable(c)
+    c.type("one")
+    c.keys("enter")
+    c.type("two")
+    c.keys("enter")
+    c.type("a new thought")
+    c.wait(4000)
+    was = c.probe()
+    route.touch()
+    c.wait(4000)
+    p = c.probe()
+    assert (was["input"], was["pending"], p["input"], p["pending"], taken()) == \
+        ("a new thought", ["one", "two"], "a new thought", ["one", "two"], ["send t1 one", "send t1 two"])
+
+
+def test_up_takes_back_a_message_not_sent_yet(chat):
+    c = working(chat)
+    route, taken = unreachable(c)
+    c.type("one more thing")
+    c.keys("enter")
+    c.type("a new thought")
+    c.ran.clear()
+    c.keys("up")
+    c.wait(300)
+    p = c.probe()
+    route.touch()
+    c.wait(4000)
+    assert (p["input"], p["pending"], keys(c), taken()) == ("one more thing\na new thought", [], [], [])
+
+
+def test_a_message_not_sent_yet_goes_on_being_sent_after_a_restart(chat):
+    c = working(chat)
+    route, taken = unreachable(c)
+    c.type("one more thing")
+    c.keys("enter")
+    c.restart()
+    was = c.probe()
+    route.touch()
+    c.wait(4000)
+    c.restart()
+    c.wait(4000)
+    assert (was["input"], was["pending"], taken()) == ("", ["one more thing"], ["send t1 one more thing"])
+
+
+def test_a_message_that_went_though_the_answer_was_lost_is_not_sent_again(chat):
+    c = working(chat)
+    route, taken = unreachable(c)
+    route.touch()
+    (c.dir / "bin/hc").write_text((c.dir / "bin/hc").read_text() + "exit 1\n")
+    c.type("one more thing")
+    c.keys("enter")
+    c.append(queue("enqueue", "one more thing"))
+    c.wait(7000)
+    assert (taken(), c.probe()["pending"], c.probe()["input"]) == (["send t1 one more thing"], ["one more thing"], "")
+
+
+def test_a_message_that_went_holds_no_other_though_its_sending_never_ends(chat, tmp_path):
+    hung = tmp_path / "hung"
+    shutil.copytree(MOD, hung, symlinks=True)
+    # The harness waits for a command to end.
+    before, after = (hung / "main.js").read_text().split("  sendText(t, m) {")
+    (hung / "main.js").write_text(before + "  sendText(t, m) { if (m.text === 'one') return new Promise(() => {});" + after)
+    c = working(chat, mod=hung)
+    route, sent = unreachable(c)
+    route.touch()
+    for text in "one", "two":
+        c.type(text)
+        c.keys("enter")
+    c.wait(1000)
+    before = sent(), c.probe()["pending"]
+    c.append(queue("enqueue", "one"))
+    c.wait(1500)
+    assert (before, sent(), c.probe()["pending"]) == (([], ["one", "two"]), ["send t1 two"], ["one", "two"])
+
+
+def test_a_message_goes_only_once_claude_has_its_prompt_back(chat):
+    c = working(chat)
+    route, sent = unreachable(c)
+    route.touch()
+    rule = "─" * 40
+    c.step("screen", "t1", ["an answer", rule, "  Showing detailed transcript · ctrl+o to toggle · ? for shortcuts"])
+    c.ran.clear()
+    c.type("one")
+    c.keys("enter")
+    c.wait(500)
+    before = keys(c), sent(), c.probe()["pending"]
+    c.step("screen", "t1", ["an answer", rule, "❯ ", rule])
+    c.wait(500)
+    assert (before, keys(c), sent()) == ((["ctrl-o"], [], ["one"]), ["ctrl-o"], ["send t1 one"])
+
+
+def test_a_message_waiting_out_of_view_is_told_of(chat):
+    c = working(chat)
+    c.append([r for i in range(20) for r in say(f"text {i} " * 60)])
+    c.wait(500)
+    c.keys("ctrl-end")
+    c.type("one")
+    c.keys("enter")
+    c.wait(500)
+    seen = [new_badge(c) is not None]
+    c.wheel(300, 300, 1500)
+    c.wait(500)
+    seen.append((new_badge(c) is not None, c.probe()["nexts"]))
+    c.wheel(300, 300, -5000)
+    c.wait(500)
+    seen.append(new_badge(c) is not None)
+    assert seen == [False, (True, "1 pending"), False]
+
+
 def test_a_long_message_comes_back_as_it_was_typed(chat):
     c = working(chat)
     for i, line in enumerate(LONG.split("\n")):
@@ -273,7 +396,7 @@ def test_a_message_sent_scrolled_up_counts_at_once(chat):
     c.append(user("one"))
     c.wait(500)
     seen.append(c.probe()["nexts"])
-    assert seen == ["", "1 mine", "1 mine", "1 mine"]
+    assert seen == ["", "1 pending", "1 pending", "1 mine"]
 
 
 def test_a_message_sent_at_the_end_never_shakes_the_chat(chat):

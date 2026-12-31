@@ -759,6 +759,17 @@ const DRAFTS = "drafts";
 // transcript:line offset,index of a dropped image → its file name, which Claude's transcript doesn't keep.
 const NAMES = "image-names";
 const namesAll = () => { try { return JSON.parse(localStorage.getItem(NAMES) ?? "{}"); } catch { return {}; } };
+// terminal → the messages sent and not taken by it yet, in order. They wait as long as it takes, a restart included.
+const OUTBOX = "outbox";
+const outboxAll = () => { try { return JSON.parse(localStorage.getItem(OUTBOX) ?? "{}"); } catch { return {}; } };
+// One try at a time to send a message, whichever copy of the chat makes it, and none once it went or was taken back.
+const CLAIM = `mkdir -p "$1" && cd "$1" && exec 9> "$2.lock" && flock 9 || exit 1; [ -e "$2.gone" ] && exit 1; [ -e "$2.sent" ] && { echo was; exit; }
+`;
+// hc waits for a draft in the terminal's prompt. Stopped meanwhile it sends nothing, and an app that quit leaves it to finish.
+const SEND = `${CLAIM}env -u HC_TERMINAL_ID -u HC_SCOPE timeout 500 hc send "$3" "$4" 9>&- & p=$!; echo $p > "$2.pid"
+[ -e "$2.gone" ] && kill $p; wait $p; c=$?; [ $c = 0 ] && touch "$2.sent"; rm -f "$2.pid"; exit $c`;
+const TAKE_BACK = `mkdir -p "$1" && cd "$1" || exit 1; touch "$2.gone"; [ -e "$2.pid" ] && kill $(cat "$2.pid"); exec 9> "$2.lock"; flock 9; find . -type f -mtime +3 -delete; [ ! -e "$2.sent" ]`;
+const why = (r) => { const said = r.stderr || r.stdout || ""; try { return JSON.parse(said).error.message; } catch { return said; } };
 function draftsAll() { try { return JSON.parse(localStorage.getItem(DRAFTS) ?? "{}"); } catch { return {}; } }
 
 // A row keeps what it drew: the chat's own render only places rows, so a new row or a tick rebuilds no other.
@@ -816,6 +827,7 @@ export default class Chat extends View {
     this.rows = [];
     this.idle = 0; // ticks passed over while hidden
     this.pending = [];
+    this.out = []; // those of them not sent yet, { id, text, content, images, draft, path }
     this.queued = new Set(); // the pending messages Claude has in its queue
     this.drafts = new Map(); // a pending message → its input content, for one with tokens
     this.session = null; // { terminal, path, cwd, size }
@@ -867,8 +879,11 @@ export default class Chat extends View {
       for (const f of await readdir(MOVES).catch(() => [])) if (parseInt(f) < Date.now() - 3 * 86400e3) await unlink(`${MOVES}/${f}`).catch(() => {});
     });
     const old = LAST.get(props()?.terminal);
-    if (old?.session?.path) this.takeOver(old, cx);
-    else if (props()?.transcript) this.preview(props().transcript, cx); else this.attach(props()?.terminal, cx);
+    if (old?.session?.path) { this.takeOver(old, cx); this.sendOut(cx); }
+    else {
+      if (props()?.transcript) this.preview(props().transcript, cx); else this.attach(props()?.terminal, cx);
+      this.sendLeft(props()?.terminal, cx);
+    }
     this.restoreDraft(props()?.terminal);
     // Claude's prompt is the person's while the pane shows the terminal: only a chat on screen takes its draft.
     if (panes().find((p) => p.pane === props()?.pane)?.view === "chat") this.takeDraft(props()?.terminal, cx);
@@ -998,7 +1013,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "out", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -1175,7 +1190,7 @@ export default class Chat extends View {
   attach(terminal, cx) {
     this.watch?.cancel();
     this.session = terminal ? { terminal, path: null, machine: machineOf(terminal) } : null;
-    this.rows = []; this.pending = []; this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = this.found = null;
+    this.rows = []; this.pending = this.out.map((m) => m.text); this.error = null; this.cap = this.mine = null; this.stick = true; this.minH = null; this.pinned = null; this.until = null; this.find = this.found = null;
     this.syncViews(cx);
     cx.notify();
     if (!terminal) return;
@@ -1376,7 +1391,7 @@ export default class Chat extends View {
     const names = namesAll();
     let named = false;
     for (const r of this.rows.slice(before)) if (r.kind === "user") {
-      const sent = this.sent.get(this.landed(r.text));
+      const sent = this.sent.get(this.landed(r.text, !before));
       for (const [k, p] of (r.pics ?? []).entries()) {
         const key = `${s.key ?? s.path}:${p.ref}`;
         p.file ??= sent?.[k]?.file;
@@ -1419,8 +1434,10 @@ export default class Chat extends View {
 
   // Takes the message a new row shows off the pending ones, by its words: Claude keeps no record of some
   // (a `/model`), and those sent before it go too, or each message after would show twice.
-  landed(text) {
-    const k = this.pending.findIndex((p) => words(p) === words(text));
+  landed(text, history) {
+    const k = this.pending.findIndex((p) => words(p) === words(text)), unsent = (p) => this.out.some((m) => m.text === p);
+    // Not sent yet, it can't have been taken in: the history may only hold the same words.
+    if (this.pending.length && unsent(this.pending[0]) && (history || k < 0)) return;
     const gone = this.pending.splice(0, Math.max(k, 0) + 1);
     for (const p of gone) this.queued.delete(p);
     if (gone.length) this.starting = Date.now();
@@ -1436,7 +1453,7 @@ export default class Chat extends View {
 
   // Up on the first line takes the queued messages back, as in Claude's prompt. With none queued Claude would open its history.
   canUnqueue() {
-    if (this.finding || this.popping || !this.pending.some((p) => this.queued.has(p))) return false;
+    if (this.finding || this.popping || !this.out.length && !this.pending.some((p) => this.queued.has(p))) return false;
     const before = this.input.value().slice(0, this.input.selected_range().start);
     // The input doesn't tell where it wraps: about there.
     return !before.includes("\n") && before.length * 7.7 < Math.min(900, (this.scroll.viewport_size().width || 900) - 48) - 58;
@@ -1444,6 +1461,7 @@ export default class Chat extends View {
 
   unqueue(cx) {
     if (!this.canUnqueue()) return;
+    if (this.out.length) return this.takeBack(cx);
     const mine = this.popping = {}, until = Date.now() + 3000;
     this.key("up");
     // The screen shows them well before the transcript of another machine is read.
@@ -1456,6 +1474,18 @@ export default class Chat extends View {
       else { this.popping = null; this.key("down"); }
     };
     cx.timer.after(30, look);
+  }
+
+  // Those not sent yet come back without a word to Claude, then those in its queue.
+  takeBack(cx) {
+    const mine = this.popping = {}, back = [];
+    cx.spawn(async (cx) => {
+      for (const m of [...this.out]) if ((await exec("sh", ["-c", TAKE_BACK, "_", `${CACHE}/outbox`, m.id]).catch(() => ({ code: 1 }))).code === 0) { this.outDone(m); this.unpend(m.text); back.push(m.text); }
+      if (this.popping === mine) this.popping = null;
+      if (back.length) this.putBack(back);
+      cx.notify();
+      if (!this.out.length) this.unqueue(cx);
+    });
   }
 
   // The queued messages once they are all in Claude's prompt, which folds a long one.
@@ -1476,6 +1506,11 @@ export default class Chat extends View {
     if (p && p.view !== "chat") return;
     // Ctrl-U takes a screen line, then its break; spare ones do nothing.
     for (let i = texts.reduce((n, s) => n + 2 * s.split("\n").length + s.length / 20, 2); i > 0; i--) this.key("ctrl-u");
+    this.putBack(texts);
+  }
+
+  // What is typed here stays, under the messages, and the cursor in it.
+  putBack(texts) {
     const typed = this.input.content(), sel = this.input.selected_range(), attached = this.attached;
     this.input.set_value("");
     this.attached = [];
@@ -1635,7 +1670,7 @@ export default class Chat extends View {
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
     this.moveAsked(cx);
     const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if ((this.unseen || this.until != null) && this.below() !== this.nexts) cx.notify(); }
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if ((this.unseen || this.until != null || this.pending.length) && this.below() !== this.nexts) cx.notify(); }
   }
 
   grip() {
@@ -1938,7 +1973,10 @@ export default class Chat extends View {
 
   topAt() { const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]]; return top == null ? null : top + place[1][1]; }
 
-  // One's own messages, those still queued too, and the answers that ended Claude's turns, of those that begin below the view.
+  // A message still waiting out of view is told of, or it would seem sent.
+  waitsBelow() { return !this.stick && this.pending.length > 0 && !this.atBottom() && this.below().includes("pending"); }
+
+  // One's own messages, those still waiting, and the answers that ended Claude's turns, of those that begin below the view.
   below() {
     const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]];
     if (top == null) return "";
@@ -1949,8 +1987,8 @@ export default class Chat extends View {
     const from = f && at <= (f.at ?? at) + 0.01 ? f.from : Infinity;
     let i = Math.min(top, from);
     while (i < Math.min(from, this.rows.length) && sums[i] < end) i++;
-    const rows = this.rows.slice(i), mine = rows.filter((r) => r.kind === "user").length + (sums.at(-1) >= end ? this.pending.length : 0), replies = rows.filter((r) => r.final).length;
-    return [mine && `${mine} mine`, replies && `${replies} ${replies > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ");
+    const rows = this.rows.slice(i), mine = rows.filter((r) => r.kind === "user").length, waiting = sums.at(-1) >= end ? this.pending.length : 0, replies = rows.filter((r) => r.final).length;
+    return [mine && `${mine} mine`, waiting && `${waiting} pending`, replies && `${replies} ${replies > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ");
   }
 
   atBottom() {
@@ -1994,12 +2032,112 @@ export default class Chat extends View {
     cx.notify();
     // hc holds a message while it counts a draft, and a draft taken from the prompt it still counts: Ctrl-U ends that.
     if (promptBox(t)?.draft === "") this.key("ctrl-u");
-    cx.spawn(async (cx) => {
-      const r = this.session?.agent === "codex" ? await this.sendCodex(t, content.text, images).catch((e) => ({ code: 1, stderr: e.message })) : images.length ? await this.sendWithImages(t, content.text, images, cx).catch((e) => ({ code: 1, stderr: String(e) }))
-        : await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text]).catch((e) => ({ code: 1, stderr: String(e) }));
-      if (r.code !== 0) { this.pending.splice(this.pending.indexOf(text), 1); this.input.set_value(text); notify({ title: "Not sent", body: r.stderr || r.stdout, level: "error" }); cx.notify(); }
+    this.out.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text, content: content.text, images, draft: this.drafts.get(text), path: this.session.path });
+    this.saveOut(t);
+    this.sendOut(cx);
+  }
+
+  saveOut(terminal) {
+    const all = outboxAll();
+    if (this.out.length) all[terminal] = this.out; else delete all[terminal];
+    localStorage.setItem(OUTBOX, JSON.stringify(all));
+  }
+
+  outDone(m) {
+    const i = this.out.findIndex((o) => o.id === m.id);
+    if (i >= 0) this.out.splice(i, 1);
+    this.saveOut(this.session?.terminal ?? props()?.terminal);
+  }
+
+  unpend(text) { const i = this.pending.indexOf(text); if (i >= 0) this.pending.splice(i, 1); }
+
+  // What an app that quit left unsent goes on being sent, to the same session only: a terminal's name may be another's now.
+  sendLeft(terminal, cx) {
+    const left = terminal ? outboxAll()[terminal] ?? [] : [];
+    for (const m of left) { Object.assign(m, { left: true, held: Boolean(m.path) }); if (m.draft) this.drafts.set(m.text, m.draft); }
+    this.out.unshift(...left);
+    this.pending.unshift(...left.map((m) => m.text));
+    this.sendOut(cx);
+    if (left.some((m) => m.held)) cx.spawn(async (cx) => {
+      while (this.session?.terminal === terminal && !this.session.path) await cx.sleep(200);
+      if (this.session?.terminal !== terminal) return;
+      const back = this.out.filter((m) => m.held && m.path !== this.session.path);
+      for (const m of this.out) m.held = false;
+      for (const m of back) { this.outDone(m); this.unpend(m.text); }
+      if (back.length) this.putBack(back.map((m) => m.text));
+      cx.notify();
+      this.sendOut(cx);
     });
   }
+
+  // One after another, each till the terminal takes it: only the person takes a message back.
+  sendOut(cx) {
+    const t = this.session?.terminal;
+    if (this.sending || !t) return;
+    this.sending = true;
+    cx.spawn(async (cx) => {
+      for (let m; m = this.session?.terminal === t && this.out.find((o) => !o.held);) {
+        const r = await Promise.race([this.sendOne(t, m, cx), this.arrival(m, cx)]).catch((e) => ({ code: 1, stderr: e?.message ?? String(e) }));
+        while (this.popping) await cx.sleep(30);
+        if (!this.out.some((o) => o.id === m.id)) continue;
+        if (r.code === 0) {
+          this.outDone(m);
+          // Sent before the restart, it may be in the transcript already.
+          if (m.left && r.stdout?.trim() === "was") this.unpend(m.text);
+          cx.notify();
+          continue;
+        }
+        if (!m.told && r.code !== 124) { m.told = true; notify({ title: "Not sent yet, trying again", body: why(r), level: "error" }); }
+        do await cx.sleep(3000); while (!await this.caughtUp(cx));
+        if (this.came(m)) this.outDone(m);
+      }
+      this.sending = false;
+    });
+  }
+
+  came(m) { return !this.pending.includes(m.text) || this.queued.has(m.text); }
+
+  // The link may go after the message went: hc then waits for an answer that never comes, and the next message for it.
+  async arrival(m, cx) {
+    while (this.out.includes(m) && !this.came(m)) await cx.sleep(300);
+    return { code: 0 };
+  }
+
+  // All Claude wrote is read, or can't be: then a message can't be sent either.
+  async caughtUp(cx) {
+    const s = this.session;
+    if (!s?.path || s.agent === "codex") return true;
+    return this.read(s, cx).then(() => true, () => false);
+  }
+
+  // Claude's detailed transcript (Ctrl-O) has no prompt: what is sent there is lost, though it seems taken.
+  async toPrompt(t, cx) {
+    const away = () => lastRows(t, 3)?.texts.some((s) => /^\s*Showing detailed transcript · /.test(s));
+    if (!away()) return;
+    this.key("ctrl-o");
+    for (let i = 0; i < 30 && away(); i++) await cx.sleep(100);
+    if (away()) throw new Error("Claude shows its detailed transcript");
+  }
+
+  async sendOne(t, m, cx) {
+    const codex = this.session?.agent === "codex", dir = `${CACHE}/outbox`;
+    if (!codex) await this.toPrompt(t, cx);
+    if (!codex && !m.images.length) return this.sendText(t, m);
+    if (codex && !this.session.codex) throw new Error("Codex isn't connected yet");
+    const files = [];
+    for (const { a } of m.images) {
+      const put = this.session.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
+      if (put && put.code !== 0) return put;
+      files.push(put ? JSON.parse(put.stdout).path : a.file);
+    }
+    const claim = await exec("sh", ["-c", `${CLAIM}touch "$2.sent"`, "_", dir, m.id]);
+    if (claim.code !== 0 || claim.stdout) return claim;
+    const r = codex ? await this.sendCodex(t, m, files).catch((e) => ({ code: 1, stderr: e.message })) : await this.sendWithImages(t, m, files, cx);
+    if (r.code !== 0) await unlink(`${dir}/${m.id}.sent`).catch(() => {});
+    return r;
+  }
+
+  sendText(t, m) { return exec("sh", ["-c", SEND, "_", `${CACHE}/outbox`, m.id, t, m.text], { timeout: 600000 }); }
 
   nextImage() { return this.attached.filter((a) => a.n).length + 1; }
 
@@ -2018,15 +2156,12 @@ export default class Chat extends View {
   }
 
   // Claude takes an image as its path pasted alone, so text and paths go in turn, then Enter.
-  async sendWithImages(t, text, images, cx) {
+  async sendWithImages(t, { content: text, images }, files, cx) {
     let at = 0;
     const paste = (s) => s && run("terminal.paste", { terminal: t, text: s });
-    for (const { range, a } of images) {
+    for (const [i, { range, a }] of images.entries()) {
       paste(at ? text.slice(at, range.start) : text.slice(0, range.start).trimStart());
-      const put = this.session?.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
-      if (put && put.code !== 0) return put;
-      const path = put ? JSON.parse(put.stdout).path : a.file;
-      paste(a.n ? path : quoted(path));
+      paste(a.n ? files[i] : quoted(files[i]));
       // Claude reads the image before the text after it may land.
       if (a.n) await cx.sleep(300);
       at = range.end;
@@ -2037,22 +2172,19 @@ export default class Chat extends View {
     return { code: 0 };
   }
 
-  async sendCodex(t, text, images) {
-    const s = this.session, name = text.trim().match(SLASH_RE)?.[0].slice(1), paths = [];
+  async sendCodex(t, m, files) {
+    const name = m.text.match(SLASH_RE)?.[0].slice(1), paths = [];
     // Its commands are its terminal's; one that answers there is gone on with there.
     if (name && this.commands().some((c) => c.name === name || c.aliases?.includes(name))) {
-      const r = await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, text.trim()]);
-      if (r.code === 0) { this.pending.splice(this.pending.indexOf(text.trim()), 1); if (!QUIET.includes(name)) this.showTerminal(); }
+      const r = await exec("env", ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc", "send", t, m.text], { timeout: 600000 });
+      if (r.code === 0) { this.unpend(m.text); if (!QUIET.includes(name)) this.showTerminal(); }
       return r;
     }
-    for (const { range, a } of images.toReversed()) {
-      const put = s.machine ? await exec("hc", ["put", "--json", t, a.file]) : null;
-      if (put && put.code !== 0) return put;
-      const path = put ? JSON.parse(put.stdout).path : a.file;
-      if (a.n) paths.unshift(path); else text = text.slice(0, range.start) + quoted(path) + text.slice(range.end);
+    let text = m.content;
+    for (const [i, { range, a }] of [...m.images.entries()].toReversed()) {
+      if (a.n) paths.unshift(files[i]); else text = text.slice(0, range.start) + quoted(files[i]) + text.slice(range.end);
     }
-    if (!s.codex) throw new Error("Codex isn't connected yet");
-    await s.codex.send(text.trim(), paths);
+    await this.session.codex.send(text.trim(), paths);
     return { code: 0 };
   }
 
@@ -2772,7 +2904,7 @@ export default class Chat extends View {
           // install.sh is about to replace the mod: whatever moves has a reason on screen.
           .when(Boolean(this.updating), (el) => el.child(div().absolute().left(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.raised).border_1().border_color(t.input).text_color(t.dim).text_size(13).child("Updating…")))
-          .when((Boolean(this.unseen) || this.until != null) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
+          .when((Boolean(this.unseen) || this.until != null || this.waitsBelow()) && !this.quit, (el) => el.child(div().id("unseen").absolute().right(-1).bottom("100%").mb(12).px(10).py(4).rounded(8)
             .bg(t.accent).text_color(t.background).text_size(13).cursor_pointer().child((this.nexts = this.below()) ? `↓ Next · ${this.nexts}` : "↓ Next").on_click((_e, cx) => this.next(cx))))
           .when(Boolean(this.quit), (el) => el.child(div().absolute().left(12).bottom("100%").mb(6).px(10).py(4).rounded(8).bg(t.raised)
             .border_1().border_color(t.input).text_size(13).text_color(t.dim).child(`Press ${this.quit.name} again to close the session`)))

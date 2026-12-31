@@ -91,6 +91,9 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     when Claude is to refuse by itself. A dialog not understood shows as it is: Claude never waits in silence. **[t]**
 28. What is typed in the input, cursor included, survives a switch, a mod reload and a restart, shown at once:
     never empty for a moment after a switch back.
+    A message sent waits, pale, as long as it takes to reach Claude, a restart included, and goes once, never into
+    Claude's detailed transcript, which has no prompt: the chat leaves it first. Only Up takes it back (51), over what
+    is typed since, which stays, cursor included. **[t]**
 41. The input box has the same padding above and below its text, with images over the text or without.
 29. Claude's draft comes into the input on switching to the chat, cursor included, and goes back on leaving; Claude's
     own prompt is never touched otherwise, and its faint hints never become text. **[t]**
@@ -98,8 +101,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 ## Scrolling and showing again (`mods/chat`, herdr-app)
 
 30. Opens at the end of the chat, at once. New rows never move what is read, even at the end: a "↓ Next" badge
-    over the input says they came, and how many of one's own messages and of Claude's final answers begin below;
-    a click on it scrolls through a page down.
+    over the input says they came, and how many of one's own messages, of those still waiting and of Claude's final
+    answers begin below; a click on it scrolls through a page down. A message waiting below always shows it. **[t]**
     After a message of one's own sent at the end its answer is followed until the message reaches the top, and again
     whenever the reader comes back to the end with it on screen; a restart or an update of the chat meanwhile changes
     nothing in that, nor do rows come over the message while it waits for its turn. Never with it out of view.

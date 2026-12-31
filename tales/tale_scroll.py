@@ -95,7 +95,7 @@ def test_far_from_the_end_next_counts_and_scrolls_a_page_too(chat):
     c.type("one more")
     c.keys("enter")
     c.wait(500)
-    assert c.probe()["nexts"].split(" · ")[0] == f"{mine + 1} mine"
+    assert c.probe()["nexts"].split(" · ")[:2] == [f"{mine} mine", "1 pending"]
     b = new_badge(c)
     # All the turns are of one height: the place in them tells how far it went.
     at = lambda p: (p["first"] + p["place"][1][0] + p["place"][1][1])
