@@ -893,7 +893,9 @@ export default class Chat extends View {
       this.applyShows(cx);
       if (this.canUnqueue() !== this.upTakes) cx.notify();
       this.tuck(cx);
-      if (this.remake) { this.remake = false; this.syncViews(cx); cx.notify(); }
+      // Seen here, the rows that came were cut short as too long a script, and the reading with them.
+      if (this.growing) { this.growing = false; this.remake = true; this.follow(this.session, cx); }
+      if (this.remake) { this.syncViews(cx); this.remake = false; cx.notify(); }
       if (this.dirty) {
         this.steady(cx);
         this.dirty--;
@@ -1343,6 +1345,7 @@ export default class Chat extends View {
   // Shows the rows added after the first `before` ones, when the message at `unanswered` had no answer yet.
   grown(s, before, unanswered, cx) {
     const held = this.stick;
+    this.growing = true;
     // What is read stays put, but at the end a message of one's own is followed by its answer until it reaches the top.
     if (before) this.letGo(cx);
     // A copy that took over another told of it before it had a width.
@@ -1374,13 +1377,6 @@ export default class Chat extends View {
     const place = this.lift?.place ?? this.scroll.place?.(), read = this.lift?.row ?? (this.restore ? this.restore.row : this.drawn()[place?.[1]?.[0]]);
     if (!this.stick && read != null && (read < this.firstDrawn() || this.crowded())) this.drawAround(read);
     const moved = this.first !== this.firstDrawn();
-    this.syncViews(cx, before - 1);
-    this.first = this.firstDrawn();
-    const k = this.drawn().indexOf(read);
-    if (k >= 0 && moved && !this.restore) {
-      this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now(), frame: this.frames };
-      this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
-    }
     // At the end but never drawn, a copy has no place of its own to stay at: it is the one last seen.
     const pos = (!before || held && !this.stick && !this.scroll.viewport_size().height) && this.rows.length ? loadPos(s.key ?? s.path) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
@@ -1388,10 +1384,20 @@ export default class Chat extends View {
     // An answer followed then has been followed since: its message is at the top, or the end is in view.
     const to = more && pos.own != null ? this.rows.findIndex((r, i) => i >= pos.own && r.kind === "user") : -1;
     if (to >= 0) Object.assign(pos, { row: to, place: [[0, 0], [-1, 0]] });
-    if (pos && (more || pos.c - pos.y - pos.h > 1)) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = to >= 0 ? null : pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; if (pos.row != null && this.crowded()) this.drawAround(pos.row); this.syncViews(cx); this.hold({ ...pos, more }, cx); }
+    const away = pos && (more || pos.c - pos.y - pos.h > 1);
+    if (!away) this.syncViews(cx, before - 1);
+    this.first = this.firstDrawn();
+    const k = this.drawn().indexOf(read);
+    if (k >= 0 && moved && !this.restore) {
+      this.lift = { row: read, place, k, y: this.lift?.y ?? this.scroll.offset().y, at: Date.now(), frame: this.frames };
+      this.scroll.go_to_place([[0, 0], [k, place[1][1]], ...place.slice(2)]);
+    }
+    // Making the rows may take longer than a script is let to: the place is not lost then.
+    if (away) { this.stick = false; this.unseen = more || Boolean(pos.unseen); this.fresh = to >= 0 ? null : pos.fresh ?? (more && pos.c - pos.y - pos.h <= 1 ? { from: pos.n, at: null } : null); this.readAt = Date.now(); this.minH = pos.c; this.pinned = pos.first ?? null; this.until = pos.until ?? null; if (pos.row != null && this.crowded()) this.drawAround(pos.row); this.hold({ ...pos, more }, cx); this.syncViews(cx); }
     // Never drawn, it would open at the very start for a frame.
     if (this.toOwn != null && !this.restore && !this.scroll.viewport_size().height) this.hold({ y: 0, h: 0, c: 0, row: this.toOwn, more: true }, cx);
     cx.notify();
+    this.growing = false;
   }
 
   // Takes the message a new row shows off the pending ones, by its words: Claude keeps no record of some

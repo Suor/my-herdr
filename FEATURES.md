@@ -118,6 +118,7 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     end, and one scrolled up keeps what is at its top there; bubbles take the new width both ways.
 35. The place is remembered from both the top and the bottom across restarts, so the height is known up front and
     the chat fills in from the end without flicker.
+    Opened on a busy machine, it is at its place all the same, and goes on showing what comes. **[t]**
 
 ## Reading and speed (`mods/chat`)
 

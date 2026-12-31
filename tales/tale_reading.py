@@ -1,11 +1,12 @@
 """Working, showing again, size and speed: ../FEATURES.md 15, 33, 39, 40."""
 import json
+import shutil
 import time
 
 import pytest
 from PIL import Image
 
-from conftest import CODE_BOXES, boxes, far, ink
+from conftest import CODE_BOXES, MOD, boxes, far, ink
 from records import *
 
 PANE = {"pane": "p1", "tab": "a", "view": "chat", "app": "claude-code", "program": {"key": "claude", "name": "Claude Code", "agent": True}}
@@ -447,6 +448,26 @@ def test_a_chat_opened_at_its_start_and_grown_long_since_keeps_its_place_through
     c.step("restart")
     c.wait(3000)
     assert (before[0] > 10, read(c)) == (True, before)
+
+
+def test_a_chat_opened_on_a_busy_machine_keeps_its_place_and_goes_on(chat, tmp_path):
+    slow = tmp_path / "slow"
+    shutil.copytree(MOD, slow, symlinks=True)
+    # A script is cut short past half a second, as making the rows of a long chat is while others take the processor.
+    rows = "  syncViews(cx, changed = Infinity) {\n"
+    before, after = (slow / "main.js").read_text().split(rows)
+    (slow / "main.js").write_text("let cut = false;\n" + before + rows + "if (localStorage.getItem('positions') && !cut) { cut = true; for (const t = Date.now(); Date.now() - t < 5000;); }\n" + after)
+    c = chat(of_long_answers(), mod=slow, pane="p1")
+    c.wait(500)
+    c.wheel(300, 300, 3000)
+    c.wait(500)
+    was = read(c)
+    c.step("restart")
+    c.wait(2000)
+    now = read(c)
+    c.append(say("more"))
+    c.wait(1000)
+    assert (was[0] > 0, now, c.probe()["rows"]) == (True, was, 801)
 
 
 @pytest.mark.parametrize("soon", [0, 20, 60, 120])

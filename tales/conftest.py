@@ -164,8 +164,8 @@ def pytest_generate_tests(metafunc):
 def chat(harness, tmp_path, request, drawn_at):
     made = []
 
-    def make(records, size=(700, 900), **props):
-        c = Chat(harness, tmp_path / f"c{len(made)}", records, size, props, zoom=drawn_at)
+    def make(records, size=(700, 900), mod=MOD, **props):
+        c = Chat(harness, tmp_path / f"c{len(made)}", records, size, props, mod, zoom=drawn_at)
         made.append(c)
         return c
     yield make
