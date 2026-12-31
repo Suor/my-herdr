@@ -52,6 +52,10 @@ def kept(source, ref):
     try: dim = sides(source["data"])
     except Exception: dim = None
     return {"media_type": source.get("media_type"), "ref": ref, "dim": dim}
+# Claude records what another session sent as meta, though it answers it as any message.
+def sent(o):
+    c = (o.get("message") or {}).get("content")
+    return isinstance(c, str) and "<cross-session-message " in c[:80]
 def slim(o, off):
     t = o.get("type")
     if t == "attachment":
@@ -65,7 +69,7 @@ def slim(o, off):
         c = o.get("content")
         ok = o.get("operation") in ("enqueue", "popAll") and isinstance(c, str) and not c.startswith("<task-notification>")
         return {"type": t, "operation": o["operation"], "content": c} if ok else None
-    if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"): return None
+    if t not in ("user", "assistant") or o.get("isSidechain") or o.get("isCompactSummary") or o.get("isMeta") and not sent(o): return None
     c = (o.get("message") or {}).get("content")
     for k, im in enumerate(images(c)): im["source"] = kept(im.get("source") or {}, [off, k])
     if isinstance(c, list):
@@ -243,6 +247,17 @@ export function userText(s) {
   return SKIP_USER.test(s) ? "" : s;
 }
 
+// Another session's message: `hc send` types it at Claude's prompt, SendMessage has Claude record it.
+const TYPED = /^<hc from="([^"\s]+)(?: ([^"]*))?"[^>]*>\s*([\s\S]*?)\s*<\/hc>$/;
+const PEER = /^(?:Another Claude session sent a message:\s*)?<cross-session-message [^>]*?(?:from-name="([^"]*)"[^>]*)?>\s*([\s\S]*?)\s*<\/cross-session-message>/;
+export function saidRow(s) {
+  const typed = s.replace(PASTED, "$1").trim().match(TYPED), peer = s.trim().match(PEER);
+  if (typed) return { kind: "peer", from: typed[1], name: typed[2], text: userText(typed[3]) };
+  if (peer) return { kind: "peer", name: peer[1] || "another session", text: userText(peer[2]) };
+  const text = userText(s);
+  return text ? { kind: "user", text } : null;
+}
+
 // A message by its words: Claude's records lay it out and number its images in their own way.
 export const words = (s) => (userText(s) || s).replace(CHIP, "[Image]").replace(/\s+/g, "");
 
@@ -281,15 +296,18 @@ export function addKeyed(rows, o) {
 export function addRecord(rows, o) {
   // Claude's turn is over: background shells keep its status "working", but nothing more is coming.
   if (o.type === "system") {
-    if (o.subtype === "turn_duration") { rows.idle = true; const last = rows.findLast((r) => r.kind === "text" || r.kind === "user"); if (last?.kind === "text") last.final = true; }
+    if (o.subtype === "turn_duration") { rows.idle = true; const last = rows.findLast((r) => ["text", "user", "peer"].includes(r.kind)); if (last?.kind === "text") last.final = true; }
     return;
   }
   if (o.isSidechain || o.isMeta || o.isCompactSummary) return;
   // A message sent while Claude works is recorded where it took it in, as an attachment.
   const a = o.attachment;
-  if (o.type === "attachment" && a?.type === "queued_command" && a.origin?.kind === "human") {
-    const parts = blocks(a.prompt), text = userText(parts.filter((b) => b.type === "text").map((b) => b.text).join("\n")), pics = parts.filter((b) => b.type === "image").map(userPic);
-    if (text) rows.push({ kind: "user", text, ...(pics.length > 0 && { pics }) }); else rows.push(...pics);
+  if (o.type === "attachment" && a?.type === "queued_command") {
+    const parts = blocks(a.prompt), row = saidRow(parts.filter((b) => b.type === "text").map((b) => b.text).join("\n")), pics = parts.filter((b) => b.type === "image").map(userPic);
+    // Of what comes from no person only a session's message shows: background agents' reports don't.
+    if (row?.kind === "peer") rows.push(row);
+    else if (a.origin?.kind !== "human") return;
+    else if (row) rows.push({ ...row, ...(pics.length > 0 && { pics }) }); else rows.push(...pics);
   }
   const m = o.message;
   if (!m) return;
@@ -304,10 +322,11 @@ export function addRecord(rows, o) {
   for (const b of blocks(m.content)) {
     if (o.type === "user") {
       if (b.type === "text") {
-        const t = STOPPED.test(b.text) ? { kind: "stopped" } : shellRow(b.text) ?? userText(b.text);
+        const t = STOPPED.test(b.text) ? { kind: "stopped" } : shellRow(b.text) ?? saidRow(b.text);
         if (t?.cmd) rows.cmd = t.cmd;
         if (t?.kind === "shell") t.lang = outputLang(rows.cmd, t.text);
-        if (t?.kind) rows.push(t); else if (t) rows.push(said = { kind: "user", text: t });
+        if (t?.kind) rows.push(t);
+        if (t?.kind === "user" && !t.cmd) said = t;
       }
       else if (b.type === "image") pics.push(userPic(b));
       else if (b.type === "tool_result") for (const c of blocks(b.content)) if (c.type === "image") {

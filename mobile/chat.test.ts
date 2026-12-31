@@ -102,6 +102,12 @@ test("a session opens at its end, each row drawn as the app can", async () => {
   expect([c.page, ...c.rows.map((r) => r.node)].map((n) => describeProblem(n)).filter(Boolean)).toEqual([]);
 });
 
+test("a message of another session is on the left, by its sender", async () => {
+  const c = await chat([user("hello"), user('<hc from="t67">merged</hc>'), user('<hc from="t5 review">fine</hc>')]);
+  expect(c.rows.map((r) => [text(r.node).replace(/\s+/g, " ").trim(), JSON.stringify(r.node).includes("flex-end")])).toEqual([["hello", true], ["t67 merged", false], ["review fine", false]]);
+  expect(c.rows.map((r) => describeProblem(r.node)).filter(Boolean)).toEqual([]);
+});
+
 test("a long session opens with its end and brings the rest as it is scrolled up to", async () => {
   const c = await chat(long(600));
   expect([c.rows.at(-1).key, c.list.before]).toEqual(["u1199:0", true]);

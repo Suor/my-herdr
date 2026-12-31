@@ -314,10 +314,11 @@ export default class Chat extends View {
 
   shots(row, ps, height, cx) { return h_flex().flex_wrap().gap(8).children(ps.map((p) => this.shot(row, p, height, cx))); }
 
-  bubble(id, text, t, above) {
+  bubble(id, text, t, above, from) {
     // The pictures are right above: their marks in the text would say it twice.
     const { md } = namedFiles(quotePasted(above ? text.replace(CHIP, "").trim() : text));
-    return h_flex().justify_end().child(v_flex().max_w("88%").gap(8).px(14).pt(10).pb(4).rounded(18).bg(t.accent + "1f")
+    return h_flex().when(!from, (el) => el.justify_end()).child(v_flex().max_w("88%").gap(8).px(14).pt(10).pb(4).rounded(18).bg(from ? t.raised : t.accent + "1f")
+      .when(Boolean(from), (el) => el.child(div().text_size(13).text_color(t.muted).child(from ?? "")))
       .when(Boolean(above), (el) => el.child(above)).child(this.md(id, md)));
   }
 
@@ -326,6 +327,7 @@ export default class Chat extends View {
     const quiet = (s) => div().text_size(13).text_color(t.muted).child(s);
     switch (row.kind) {
       case "user": return this.bubble(id, row.text, t, row.pics?.length && this.shots(row, row.pics, 110, cx));
+      case "peer": return this.bubble(id, row.text, t, null, row.name || row.from);
       case "thinking": return div().opacity(0.6).italic().child(this.md(id, row.text).text_size(14));
       case "shell": return this.md(id, fence(row.text, row.lang));
       case "edit": return this.edit(row, t);

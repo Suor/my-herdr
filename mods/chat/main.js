@@ -7,7 +7,7 @@ import { props, hc, exec, run, theme, settings, appHome, home, nextCommand, watc
 import { writeFile, readFile, readdir, unlink, mkdir, exists } from "fs/promises";
 import { Buffer } from "buffer";
 import { createHash } from "crypto";
-import { setHome, SESSION, READ_PLACE, KEEP_PLACE, sessionId, TRANSCRIPT, WAIT, fence, outputLang, fileLang, CHIP, TAKEN, PICTURE, editHead, withLines, folded, editLines, PASTED, userText, words, baseName, fileName, blocks, addKeyed, toolsLine, absPath, dropStrayFence, quotePasted, linkFiles, quoted, short, chip, namedFiles, pieces, askBox } from "./core.js";
+import { setHome, SESSION, READ_PLACE, KEEP_PLACE, sessionId, TRANSCRIPT, WAIT, fence, outputLang, fileLang, CHIP, TAKEN, PICTURE, editHead, withLines, folded, editLines, PASTED, userText, saidRow, words, baseName, fileName, blocks, addKeyed, toolsLine, absPath, dropStrayFence, quotePasted, linkFiles, quoted, short, chip, namedFiles, pieces, askBox } from "./core.js";
 import { Codex, COMMANDS, NO_SERVER, QUIET, SOCKET, TERMINAL, codexBox, proxy } from "./codex.js";
 import { AGY_COMMANDS, AGY_SKILLS, JOURNAL, agyAsk } from "./agy.js";
 
@@ -211,11 +211,21 @@ function offsetAt(box, cell) {
 // Where each session's chat was read, from its top and so from its bottom too: opened again, it is there.
 const POS = "positions", KEEP = 50;
 function loadPos(path) { try { return JSON.parse(localStorage.getItem(POS) ?? "{}")[path] ?? null; } catch { return null; } }
+// A place with no `peers` mark counts rows without the messages other sessions had recorded, and tools they part as one.
+function recount(pos, rows) {
+  if (!pos || pos.peers) return pos;
+  const at = [], late = (r) => r?.kind === "peer" && !r.from;
+  let last = null;
+  rows.forEach((r, i) => { if (late(r)) return; if (!(late(rows[i - 1]) && r.kind === "tools" && last === "tools")) at.push(i); last = r.kind; });
+  const to = (i) => i == null ? i : at[i] ?? rows.length;
+  const { row, first, until, n, own, fresh } = pos;
+  return { ...pos, row: to(row), first: to(first), until: to(until), n: to(n), own: to(own), fresh: fresh && { from: to(fresh.from), at: fresh.at == null ? null : to(Math.floor(fresh.at)) + fresh.at % 1 } };
+}
 function savePos(path, { y, h, c, w, place, row, first, until, unseen, n, fresh, own }) {
   let all; try { all = JSON.parse(localStorage.getItem(POS) ?? "{}"); } catch { all = {}; }
   const was = all[path];
   if (was && Math.abs(was.y - y) < 1 && Math.abs(was.h - h) < 1 && Math.abs(was.c - c) < 1 && was.w === w && was.first === first && was.until === until && was.unseen === unseen && was.n === n && was.own === own) return;
-  all[path] = { y, h, c, w, place, row, first, until, unseen, n, fresh, own, at: Date.now() };
+  all[path] = { y, h, c, w, place, row, first, until, unseen, n, fresh, own, peers: true, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);
   localStorage.setItem(POS, JSON.stringify(Object.fromEntries(keep)));
 }
@@ -231,6 +241,9 @@ function paneNow(id) {
 const agentIn = (p) => p?.program?.key ? ["claude", "codex", "antigravity"].find((k) => k === p.program.key) : { "claude-code": "claude", codex: "codex", antigravity: "antigravity" }[p?.app];
 
 const QUIT_MS = 1500;
+
+// One's own words on the accent, another session's on grey.
+const bubbleOf = (row, t) => row.kind === "peer" ? t.hover : t.accent + "1f";
 
 // The room for "Working…" under the rows.
 const FOOT = 36;
@@ -368,6 +381,7 @@ export default class Chat extends View {
       this[k] = (...args) => { this.log(k, /^(number|string)$/.test(typeof args[0]) ? String(args[0]) : undefined); return f.apply(this, args); };
     }
     this.views = new Map(); // first row index of a drawn item → its Row
+    this.senders = new Map(); // a terminal that wrote here → its name
     this.redraw = new Set(); // Row indices, or null for the chat itself, waiting on a loaded file
     this.sent = new Map(); // a pending message → its images, { file, name }
     this.rows = [];
@@ -511,6 +525,7 @@ export default class Chat extends View {
       const wasShown = this.onScreen;
       this.onScreen = viewed && this.shown();
       if (this.onScreen && (!wasShown || Date.now() - this.placeAt > 10000)) this.lookPlace(cx);
+      if (this.onScreen && Date.now() - this.namedAt > 1000) this.nameSenders(cx);
       if (this.onScreen) exists(`${CACHE}/updating`).then((on) => { if (on !== Boolean(this.updating)) { this.updating = on; cx.notify(); } });
       // A narrower pane makes the rows taller: a chat on screen at the bottom follows within a frame.
       // Hidden, it has no layout to follow, and many open chats would keep the app busy.
@@ -887,7 +902,7 @@ export default class Chat extends View {
       else if (r.kind === "edit") this.rows.push(folded(r));
       else if (r.kind === "text") this.rows.push({ ...r, text: dropStrayFence(r.text) });
       else if (r.kind === "shell") this.rows.push({ ...r, lang: outputLang(r.cmd, r.text) });
-      else if (r.kind === "user") this.rows.push({ ...r, text: !r.cmd ? userText(r.text) || r.text : /[\n`]/.test(r.cmd) ? fence(r.text) : `\`${r.text}\`` });
+      else if (r.kind === "user") this.rows.push({ ...r, ...(!r.cmd ? saidRow(r.text) : { text: /[\n`]/.test(r.cmd) ? fence(r.text) : `\`${r.text}\`` }) });
       else this.rows.push(r);
     }
     if (rows.length) this.grown(s, before, unanswered, cx); else cx.notify();
@@ -942,6 +957,25 @@ export default class Chat extends View {
     this.grown(s, before, unanswered, cx);
   }
 
+  // Sessions that wrote here, by their tabs' names or their titles; one closed since keeps its last.
+  // Looked up out of render, where any change of any pane would draw the rows anew.
+  nameSenders(cx) {
+    this.namedAt = Date.now();
+    if (!this.senders.size) return;
+    const terminal = props()?.terminal ?? "", there = terminal.slice(0, terminal.lastIndexOf("/") + 1), all = panes();
+    const tabs = new Map(herdr.spaces().flatMap((s) => s.tabs).filter((t) => t.named).map((t) => [t.id, t.name]));
+    let changed = false;
+    for (const [id, was] of this.senders) {
+      const p = all.find((p) => p.terminal === there + id), name = p && (p.name || tabs.get(p.tab) || p.title?.replace(/^[^\p{L}\p{N}]+/u, ""));
+      if (name && name !== was) { this.senders.set(id, name); changed = true; }
+    }
+    if (!changed) return;
+    this.redrawRows(this.rows.flatMap((r, i) => r.from ? [i] : []), cx);
+    cx.notify(this.over);
+  }
+
+  sender(row) { return row.name || this.senders.get(row.from) || row.from; }
+
   // Shows the rows added after the first `before` ones, when the message at `unanswered` had no answer yet.
   grown(s, before, unanswered, cx) {
     const held = this.stick;
@@ -951,6 +985,8 @@ export default class Chat extends View {
     // A copy that took over another told of it before it had a width.
     this.keepToEnd();
     const own = this.rows.slice(before).some((r) => r.kind === "user");
+    for (const r of this.rows.slice(before)) if (r.from && !this.senders.has(r.from)) { this.senders.set(r.from, null); this.namedAt = 0; }
+    if (!this.namedAt) this.nameSenders(cx);
     const asked = before && !own && this.rows.length > before && this.cap == null && this.mine == null && this.follows() ? unanswered : null;
     // Never drawn since, it is still to go to the message.
     const going = this.toOwn != null && !this.scroll.viewport_size().height ? this.toOwn : null;
@@ -980,7 +1016,7 @@ export default class Chat extends View {
     if (!this.stick && read != null && (read < this.firstDrawn() || this.crowded())) this.drawAround(read);
     const moved = this.first !== this.firstDrawn();
     // At the end but never drawn, a copy has no place of its own to stay at: it is the one last seen.
-    const pos = (!before || held && !this.stick && !this.scroll.viewport_size().height) && this.rows.length ? loadPos(s.key ?? s.path) : null;
+    const pos = (!before || held && !this.stick && !this.scroll.viewport_size().height) && this.rows.length ? recount(loadPos(s.key ?? s.path), this.rows) : null;
     // What came since it was last seen is still to be read, also by one who was at the end.
     const more = pos?.n < this.rows.length;
     // An answer followed then has been followed since: its message is at the top, or the end is in view.
@@ -1303,9 +1339,10 @@ export default class Chat extends View {
       while (y >= tall(k) && k < rows.length - 1) y -= tall(k++);
     }
     const top = rows[k];
-    if (top == null || this.rows[top].kind === "user") return null;
+    const said = (i) => this.rows[i].kind === "user" || this.rows[i].kind === "peer";
+    if (top == null || said(top)) return null;
     let i = top - 1;
-    while (i >= 0 && this.rows[i].kind !== "user") i--;
+    while (i >= 0 && !said(i)) i--;
     return i < 0 ? null : i;
   }
 
@@ -1315,8 +1352,8 @@ export default class Chat extends View {
     const room = div().absolute().top(0).left(0).right(0).h(ASKED);
     if (i == null || !this.rows[i]) return room;
     return room.child(div().absolute().top(0).left(0).right(0).h(this.askedOut).overflow_hidden().child(div().absolute().bottom(0).left(0).right(0).h(ASKED).flex().justify_center().bg(t.background)
-      .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().h(ASKED).px(12).py(5).rounded_b(10).bg(t.accent + "1f").text_size(13).truncate().cursor_pointer()
-        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx))))));
+      .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().h(ASKED).px(12).py(5).rounded_b(10).bg(bubbleOf(this.rows[i], t)).text_size(13).truncate().cursor_pointer()
+        .child(`${this.rows[i].kind === "peer" ? `${this.sender(this.rows[i])}: ` : ""}${this.rows[i].text}`.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx))))));
   }
 
   turn(dir, cx) { this.readHere = Date.now(); this.page(dir, cx); }
@@ -1453,7 +1490,7 @@ export default class Chat extends View {
   texts(row, i) {
     const id = `r${i}`, link = (md) => linkFiles(md, this.session?.cwd ?? home());
     switch (row.kind) {
-      case "user": return [[id, link(this.bubbleText(row.text, row.pics).md)]];
+      case "user": case "peer": return [[id, link(this.bubbleText(row.text, row.pics).md)]];
       case "thinking": return [[id, link(row.text)]];
       case "shell": return [[id, link(fence(row.text, row.lang))]];
       case "edit": return this.look(row) === "hide" ? [] : [[id, editLines(row, true).filter((l) => !l.more).map((l) => l.text).join("\n")]];
@@ -1519,7 +1556,7 @@ export default class Chat extends View {
     const wide = Math.min(900, this.scroll.viewport_size().width || 900) - 48;
     const lines = (w, h, gap) => (src ?? row.text ?? "").split("\n").reduce((n, l) => n + (l.trim() ? Math.max(1, Math.ceil(l.length * 7.7 / w)) * h : gap), 0);
     return row.kind === "edit" ? 45 + (src != null ? lines(wide - 60, 19.5, 19.5) : (this.look(row) === "head" ? 0 : row.lines?.length ?? row.size) * 19.5)
-      : row.kind === "user" ? 36 + lines(Math.min(600, wide), 25, 10) : row.kind === "image" ? 240 : 12 + lines(wide, 25, 10);
+      : row.kind === "user" || row.kind === "peer" ? (row.kind === "peer" ? 62 : 36) + lines(Math.min(600, wide), 25, 10) : row.kind === "image" ? 240 : 12 + lines(wide, 25, 10);
   }
 
   // A third of the way down the view, whichever rows have to be drawn for it.
@@ -1583,7 +1620,7 @@ export default class Chat extends View {
   // A message still waiting out of view is told of, or it would seem sent.
   waitsBelow() { return !this.stick && this.pending.length > 0 && !this.atBottom() && this.below().includes("pending"); }
 
-  // One's own messages, those still waiting, and the answers that ended Claude's turns, of those that begin below the view.
+  // One's own messages, those of other sessions, those still waiting, and the answers that ended Claude's turns, of those that begin below the view.
   below() {
     const place = this.scroll.place?.(), top = this.drawn()[place?.[1]?.[0]];
     if (top == null) return "";
@@ -1594,8 +1631,8 @@ export default class Chat extends View {
     const from = f && at <= (f.at ?? at) + 0.01 ? f.from : Infinity;
     let i = Math.min(top, from);
     while (i < Math.min(from, this.rows.length) && sums[i] < end) i++;
-    const rows = this.rows.slice(i), mine = rows.filter((r) => r.kind === "user").length, waiting = sums.at(-1) >= end ? this.pending.length : 0, replies = rows.filter((r) => r.final).length;
-    return [mine && `${mine} mine`, waiting && `${waiting} pending`, replies && `${replies} ${replies > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ");
+    const rows = this.rows.slice(i), mine = rows.filter((r) => r.kind === "user").length, peers = rows.filter((r) => r.kind === "peer").length, waiting = sums.at(-1) >= end ? this.pending.length : 0, replies = rows.filter((r) => r.final).length;
+    return [mine && `${mine} mine`, peers && `${peers} from sessions`, waiting && `${waiting} pending`, replies && `${replies} ${replies > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ");
   }
 
   atBottom() {
@@ -2122,7 +2159,7 @@ export default class Chat extends View {
 
   probe() {
     const o = this.scroll.offset().y, v = this.scroll.viewport_size().height, c = this.scroll.content_size().height;
-    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), restoring: Boolean(this.restore), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, cap: this.cap ?? null, mine: this.mine ?? null,
+    return { input: this.input.value(), sel: this.input.selected_range(), inputFocused: Boolean(this.inputFocused), tokens: this.input.tokens().map((s) => s.token.text), labels: this.input.tokens().map((s) => s.token.label), ask: this.ask && { ...this.ask, call: this.call?.command }, stick: Boolean(this.stick), restoring: Boolean(this.restore), unseen: Boolean(this.unseen), nexts: this.nexts ?? "", updating: Boolean(this.updating), asked: this.rows[this.askedAt]?.text ?? null, senders: this.rows.flatMap((r) => r.kind === "peer" ? [this.sender(r)] : []), cap: this.cap ?? null, mine: this.mine ?? null,
       scroll: { y: o, h: v, c }, place: this.scroll.place?.() ?? null, rows: this.rows.length, first: this.first, until: this.until ?? null, bar: this.grip(), hit: this.find?.hit ? [this.find.hit.i, this.find.hit.start] : null, find: this.find ? this.findInput.value() : null, none: this.find?.none ?? null, note: this.error ?? this.note ?? null, pending: this.pending, pics: this.rows.flatMap((r) => (r.pics ?? []).map((p) => p.name ?? null)),
       players: [...this.sliders].map(([file, s]) => ({ name: baseName(file), time: played(Math.min(s.long, s.held ?? soundAt(file)), s.long), on: SOUND?.file === file, long: s.long })),
       edits: this.rows.flatMap((r, i) => r.ed ? [{ i, sel: r.ed.selected_range(), full: Boolean(r.full) }] : []) };
@@ -2206,11 +2243,13 @@ export default class Chat extends View {
     return { md: linked.replace(CHIP, () => chip(short(label(at++), 40))).replace(SLASH_RE, chip), files, label };
   }
 
-  bubble(id, text, t, pics = []) {
+  bubble(id, row, t) {
+    const { text, pics = [] } = row, peer = row.kind === "peer";
     const { md, files, label } = this.bubbleText(text, pics), view = this.markdown(id, md);
     const shown = linkFiles(md, this.session?.cwd ?? home());
     for (const m of shown.matchAll(/\u2060[^\u2060]*\u2060/g)) view.highlight_range(m.index, m.index + m[0].length, t.accent + "26");
-    return h_flex().justify_end().child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(t.accent + "1f")
+    return h_flex().when(!peer, (el) => el.justify_end()).child(v_flex().min_w(0).max_w(640).gap(8).px(20).py(12).rounded(22).bg(bubbleOf(row, t))
+      .when(peer, (el) => el.child(div().truncate().text_size(13).text_color(t.dim).child(this.sender(row))))
       .when(pics.length + files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(8)
         .children(pics.map((p, k) => this.captioned(this.pic(`${id}-pic-${k}`, this.picture(p), t, 64), label(k), t)))
         .children(files.map((f, k) => this.card(`${id}-file-${k}`, f, fileName(f), t)))))
@@ -2267,8 +2306,8 @@ export default class Chat extends View {
   renderRow(row, i, t, images) {
     const id = `r${i}`;
     switch (row.kind) {
-      case "user":
-        return this.bubble(id, row.text, t, row.pics);
+      case "user": case "peer":
+        return this.bubble(id, row, t);
       case "thinking":
         return div().opacity(0.6).italic().child(this.markdown(id, row.text));
       case "shell":
@@ -2501,7 +2540,7 @@ export default class Chat extends View {
           // above pushes into the room left over, not into the rows on screen.
           .child(v_flex().flex_none().w_full().items_center().when(Boolean(this.minH), (el) => el.min_h(this.minH).justify_end())
             .map((el) => this.placeRows(el))
-            .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).on_size_change((s) => { (this.waits ??= [])[k] = s.height; }).child(this.bubble(`pending-${k}`, userText(text) || text, t, this.sent.get(text)))))
+            .children((this.until == null ? this.pending : []).map((text, k) => div().w_full().max_w(900).px(24).py(6).opacity(0.6).on_size_change((s) => { (this.waits ??= [])[k] = s.height; }).child(this.bubble(`pending-${k}`, { text: userText(text) || text, pics: this.sent.get(text) }, t))))
             // Its room is always there: the status comes and goes, and the chat would move with it.
             .when(this.until == null, (el) => el.child(h_flex().opacity(busy ? 1 : 0).w_full().max_w(900).h(FOOT).px(24).gap(8).items_center().text_size(13).text_color(t.dim)
               .when(busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child("Working…"))))
