@@ -21412,8 +21412,9 @@ declare module "gpui-base" {
      */
     scroll_to_item(index: number): void;
     /** While on, every layout leaves the area at its end, in the same frame: content that grows or
-     * reflows never shows it short of the bottom. Turn it off when the person scrolls away. */
-    stick_to_bottom(on: boolean): void;
+     * reflows never shows it short of the bottom. Turn it off when the person scrolls away.
+     * With `most` it goes no farther down than that offset, until the next zoom or new width. */
+    stick_to_bottom(on: boolean, most?: number): void;
     /** While on, a zoom or a new width leaves what is at the top of the area there, in the same frame. */
     keep_place(on: boolean): void;
     /** What is at the top, whatever the width: child index and how far down it, inward. With `keep_place`. */

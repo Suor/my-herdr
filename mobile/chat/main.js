@@ -10,8 +10,8 @@ const FIRST = 150000, MORE = 300000;
 const STEP = 60;
 const POLL_WORKING = 700, POLL = 2500;
 const LOOK = `stat -c %s "$1" 2>/dev/null || echo 0; echo "$(grep -o '"sessionId":"[^"]*"' "$2" 2>/dev/null | head -1 | cut -d'"' -f4)"; set -- "$3"; ${READ_PLACE}`;
-// Images live inside the transcript: each is put into a file once, to be shown as any other of that machine.
-const PICTURES = `d="$HOME/.cache/herdr-chat"; mkdir -p "$d"; code=$1; path=$2; shift 2
+// Images live inside the transcript: each is put into a file once, to be shown as any other of that machine, and kept for a week.
+const PICTURES = `d="$HOME/.cache/herdr-chat"; mkdir -p "$d"; find "$d" -type f -mtime +7 -delete; code=$1; path=$2; shift 2
 while [ $# -gt 0 ]; do f="$d/$1"; [ -s "$f" ] || { python3 -c "$code" image "$path" "$2" "$3" | base64 -d > "$f.new" && mv "$f.new" "$f"; }; shift 3; done; echo "$d"`;
 
 export default class Chat extends View {
