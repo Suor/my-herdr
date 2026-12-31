@@ -470,6 +470,20 @@ def test_a_chat_opened_on_a_busy_machine_keeps_its_place_and_goes_on(chat, tmp_p
     assert (was[0] > 0, now, c.probe()["rows"]) == (True, was, 801)
 
 
+def test_a_chat_opened_on_a_busy_machine_has_all_its_messages(chat, tmp_path):
+    slow = tmp_path / "slow"
+    shutil.copytree(MOD, slow, symlinks=True)
+    # Reading them all takes over a second, twice what a script is let to.
+    row = "export function addKeyed(rows, o) {\n"
+    before, after = (slow / "core.js").read_text().split(row)
+    (slow / "core.js").write_text(before + row + "  for (const t = Date.now(); Date.now() - t < 2;);\n" + after)
+    c = chat(of_long_answers(), mod=slow, pane="p1")
+    c.wait(3000)
+    c.append(say("more"))
+    c.wait(1000)
+    assert c.probe()["rows"] == 801
+
+
 @pytest.mark.parametrize("soon", [0, 20, 60, 120])
 def test_a_mod_reload_while_a_chat_still_returns_to_its_place_keeps_it(chat, soon):
     c = chat(of_long_answers(), pane="p1")

@@ -251,7 +251,7 @@ export function userText(s) {
 const TYPED = /^<hc from="([^"\s]+)(?: ([^"]*))?"[^>]*>\s*([\s\S]*?)\s*<\/hc>$/;
 const PEER = /^(?:Another Claude session sent a message:\s*)?<cross-session-message [^>]*?(?:from-name="([^"]*)"[^>]*)?>\s*([\s\S]*?)\s*<\/cross-session-message>/;
 export function saidRow(s) {
-  const typed = s.replace(PASTED, "$1").trim().match(TYPED), peer = s.trim().match(PEER);
+  const typed = /^\s*<(hc|pasted_content) /.test(s) && s.replace(PASTED, "$1").trim().match(TYPED), peer = s.trim().match(PEER);
   if (typed) return { kind: "peer", from: typed[1], name: typed[2], text: userText(typed[3]) };
   if (peer) return { kind: "peer", name: peer[1] || "another session", text: userText(peer[2]) };
   const text = userText(s);

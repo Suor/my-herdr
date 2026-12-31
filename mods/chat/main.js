@@ -944,14 +944,24 @@ export default class Chat extends View {
     } while (at < total);
     this.tell(NEW, cx);
     if (at === from) return;
-    s.size = at;
     // The answer may come whole, with the end of its turn.
     const before = this.rows.length, unanswered = this.unanswered();
-    const back = [];
-    for (const line of lines) if (line) try {
-      const o = JSON.parse(line);
-      if (o.type === "queue-operation") this.queueChanged(o, back); else addKeyed(this.rows, o);
-    } catch {}
+    const back = [], rows = before ? this.rows : [];
+    // A long session takes longer than a script is let to: gone through in parts, it shows once all is here.
+    let since = Date.now();
+    for (const line of lines) {
+      if (!before && Date.now() - since > 100) {
+        await cx.sleep(0);
+        if (this.session !== s || s.size !== from) return;
+        since = Date.now();
+      }
+      if (line) try {
+        const o = JSON.parse(line);
+        if (o.type === "queue-operation") this.queueChanged(o, back); else addKeyed(rows, o);
+      } catch {}
+    }
+    s.size = at;
+    this.rows = rows;
     if (this.rows.length > before) this.log("rows", { from: before, kinds: this.rows.slice(before).slice(-50).map((r) => r.kind).join(" ") });
     if (back.length) this.giveBack(back, cx);
     this.grown(s, before, unanswered, cx);
