@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, theme, home, setWindowTitle } from "herdr";
 
 // How this pane is drawn: by the chat mod (`pane.view`) or as its terminal.
 function viewSwitch(t, pane, chat) {
@@ -48,6 +48,9 @@ function programInk(theme, background) {
   };
 }
 
+// The window's title as last set, by any pane's header.
+let titled;
+
 export default class Pane extends View {
   init() { this.hovered = false; }
 
@@ -78,6 +81,7 @@ export default class Pane extends View {
     const live = p.program?.agent && clean(title);
     const told = live && live !== p.program.name && !/^[~/]/.test(live) ? `${live} - ${p.program.key}` : null;
     const name = p.name || told || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
+    if (p.focused && name !== titled) setWindowTitle(titled = name);
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
     // The switch comes last and wraps onto a second line the header clips: with no room left it isn't there.

@@ -14,7 +14,8 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
 2. Ctrl-Shift-Space switches the focused pane between the two. New panes and tabs open as terminals. **[t]**
 3. Only a pane running Claude, Codex or Antigravity can be a chat; when it exits (two Ctrl-D too), the pane goes back to the terminal.
 4. The pane's header shows `<session title> - claude`, then the folder and the branch, and the chat/terminal state
-   on the right, dropped when there is no room for it. **[t]**
+   on the right, dropped when there is no room for it. The window is titled by the session in focus, for the panel
+   and for what logs the time spent. **[t]**
 5. Keys the chat doesn't use itself go to Herdr as in a terminal pane (Alt+Shift+Up/Down, Alt+1…). **[t]**
 6. The view a pane was in is remembered.
 
