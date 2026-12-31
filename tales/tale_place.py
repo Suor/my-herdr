@@ -1,4 +1,4 @@
-"""One place of a session on every device: ../FEATURES.md 58."""
+"""One place of a session on every device: ../FEATURES.md 60."""
 import json
 import time
 

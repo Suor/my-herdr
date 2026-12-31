@@ -1,4 +1,5 @@
 // What a chat is read from, whatever draws it: the transcript, its records as rows, Claude's dialogs.
+import { AGY_RECORDS } from "./agy.js";
 
 // The home folder of the machine whose files are named.
 let home = "";
@@ -17,6 +18,8 @@ def images(c):
     for b in c if isinstance(c, list) else []:
         if b.get("type") == "image": yield b
         elif b.get("type") == "tool_result": yield from (x for x in images(b.get("content")) if x.get("type") == "image")
+if mode == "image" and sys.argv[4].startswith("/"):
+    with open(sys.argv[4], "rb") as p: sys.exit(print(base64.b64encode(p.read()).decode()))
 f = open(path, "rb")
 if mode == "image":
     f.seek(start)
@@ -95,14 +98,21 @@ if mode == "tail":
         if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
     sys.stdout.buffer.write(("%d %d\\n" % (at, end) + "\\n".join(reversed(out))).encode())
     sys.exit()
+records = lambda o, off: [slim(o, off)]
+if "/.system_generated/" in path:
+    ${AGY_RECORDS.replaceAll("\n", "\n    ")}
+    records = lambda o, off: agy(o, True)
+    f.seek(0)
+    while f.tell() < start: agy(json.loads(f.readline()), False)
 f.seek(start)
 at, out, size = start, [], 0
 for line in f:
     if not line.endswith(b"\\n") or size > 4 << 20: break
-    try: o = slim(json.loads(line), at)
-    except ValueError: o = None
+    try: got = records(json.loads(line), at)
+    except ValueError: got = []
     at += len(line)
-    if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
+    for o in got:
+        if o: out.append(json.dumps(o, ensure_ascii=False)); size += len(out[-1])
 sys.stdout.buffer.write(("%d %d\\n" % (at, total) + "\\n".join(out)).encode())
 `;
 // watchFolder sees only this machine. There, one command waits for all its chats, up to 50 s: few may run at once.
@@ -178,7 +188,7 @@ export function editLines({ hunks, content }, full) {
   if (content != null) return cut(content.split("\n").map((text, i) => ({ kind: " ", n: i + 1, text })), WROTE);
   return cut(hunks.flatMap((h, k) => {
     let o = h.oldStart, n = h.newStart;
-    const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
+    const lines = h.lines.filter((l) => "+- ".includes(l[0])).map((l) => ({ kind: l[0], n: h.newStart == null ? null : l[0] === "-" ? o++ : (l[0] === " " && o++, n++), text: l.slice(1) }));
     // Removed lines and the added ones right after them pair up in order, to mark the words that changed.
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].kind !== "-" || lines[i - 1]?.kind === "-") continue;
@@ -243,6 +253,7 @@ export const userPic = (b) => ({ kind: "image", data: b.source?.data, ref: b.sou
 
 // The transcript of the Claude with that pid, its folder and the file that tells its session.
 export const SESSION = `
+    exec 2>/dev/null
     cfg=$(tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
     cfg=\${cfg:-$HOME/.claude}
     # The first match: formerNames repeats old session ids after it.

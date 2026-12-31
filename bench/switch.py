@@ -30,7 +30,7 @@ def child(spec, switches, perf):
             i.do("tab.next")
             time.sleep(2.2)
             rows = [json.loads(l) for l in lines()[n:]]
-            got.append({"main": main() - a, "frame": sum(r["frame_ms"] for r in rows), "longest": max(r.get("frame_max_ms", 0) for r in rows), "frames": sum(r["window"] for r in rows),
+            got.append({"main": main() - a, "frame": sum(r["frame_ms"] for r in rows), "longest": max(r.get("frame_max_ms", 0) for r in rows), "frames": sum(r.get("frames", r["window"]) for r in rows),
                         "script": sum(r["script_ms"] for r in rows), "native": sum(r["materialize_ms"] for r in rows)})
         if rec: rec.terminate(); rec.wait()
         i.call(i.app, "shot", i.root / "shot.png")

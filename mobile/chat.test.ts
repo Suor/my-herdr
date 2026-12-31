@@ -1,5 +1,5 @@
 // The phone's chat in the engine the phone runs it in, its commands run on this machine: ./tales.sh.
-// Requirements: ../FEATURES.md 58-60.
+// Requirements: ../FEATURES.md 60-62.
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { RUNTIME_FILES } from "../../herdr-mobile/src/mods/runtime.generated";
 import { BASE_THEME } from "../../herdr-mobile/src/mods/theme";
 
 const CORE = process.env.CHAT_CORE ?? join(__dirname, "../mods/chat/core.js");
-const FILES = { "main.js": readFileSync(join(__dirname, "chat/main.js"), "utf8"), "core.js": readFileSync(CORE, "utf8") };
+const FILES = { "main.js": readFileSync(join(__dirname, "chat/main.js"), "utf8"), "core.js": readFileSync(CORE, "utf8"), "agy.js": readFileSync(join(__dirname, "../mods/chat/agy.js"), "utf8") };
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 let n = 0;
