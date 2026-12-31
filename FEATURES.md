@@ -196,3 +196,10 @@ Each section names where it lives: herdr-app itself, or a mod in `mods/`. Number
     scrolls. The full name is in the tooltip. **[t]**
 57. A double click on a tab renames it, and never closes it, though it grows once chosen and its cross may come
     under the pointer. **[t]**
+
+## On the phone (`mobile/`, mods for a build of herdr-mobile of our own)
+
+59. A Claude terminal opens as its chat: Markdown with its text selectable, diffs as on the desktop, images, Claude's
+    questions answered by a tap, the terminal a tap away. Only the end of a session is read to open it, however long it is.
+60. The input grows with its text, takes pictures from the gallery, the camera and the clipboard, and keeps a draft
+    with them until it is sent. A picture reaches Claude as one pasted in its terminal does.

@@ -1,0 +1,1 @@
+../../mods/chat/core.js
