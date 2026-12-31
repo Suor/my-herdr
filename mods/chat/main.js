@@ -1669,9 +1669,12 @@ export default class Chat extends View {
     const near = this.first === 0 && this.until == null, paused = !this.drag || Date.now() - this.drag.at > 60;
     if (this.goal != null && !this.slid && (near || paused)) { const to = this.goal; this.goal = null; this.goToShare(to, cx); }
     this.moveAsked(cx);
-    const { h, above, all } = this.whereabouts(), now = [h, above, all].map(Math.round).join();
-    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); if ((this.unseen || this.until != null || this.pending.length) && this.below() !== this.nexts) cx.notify(); }
+    const now = this.barNow();
+    if (now !== this.barAt) { this.barAt = now; cx.notify(this.bar); }
+    if (now !== this.nextAt) { this.nextAt = now; if ((this.unseen || this.until != null || this.pending.length) && this.below() !== this.nexts) cx.notify(); }
   }
+
+  barNow() { const { h, above, all } = this.whereabouts(); return [h, above, all].map(Math.round).join(); }
 
   grip() {
     const { h, above, below, all } = this.whereabouts();
@@ -1682,6 +1685,7 @@ export default class Chat extends View {
 
   drawBar() {
     const at = this.grip(), t = theme();
+    this.barAt = this.barNow();
     if (!at) return div();
     const pull = (y, cx) => { const to = Math.max(0, Math.min(1, (y - this.drag.grip) / (at.h - at.size))); if (to !== this.drag.share) this.heads(to < this.drag.share); this.drag.at = Date.now(); this.drag.share = this.goal = to; cx.notify(this.bar); };
     // The mouse is in the window's pixels, the bar in zoomed ones.
@@ -1737,11 +1741,12 @@ export default class Chat extends View {
 
   drawAsked() {
     const i = this.askedAt, t = theme();
-    if (i == null || !this.rows[i]) return div();
-    // Over the rows: they stay where they are.
-    return div().absolute().top(0).left(0).right(0).h(this.askedOut).overflow_hidden().child(div().absolute().bottom(0).left(0).right(0).h(ASKED).flex().justify_center().bg(t.background)
+    // Over the rows: they stay where they are. The same room however far out it is: the chat needs no layout for it.
+    const room = div().absolute().top(0).left(0).right(0).h(ASKED);
+    if (i == null || !this.rows[i]) return room;
+    return room.child(div().absolute().top(0).left(0).right(0).h(this.askedOut).overflow_hidden().child(div().absolute().bottom(0).left(0).right(0).h(ASKED).flex().justify_center().bg(t.background)
       .child(div().w_full().max_w(900).px(12).child(div().id("asked").w_full().h(ASKED).px(12).py(5).rounded_b(10).bg(t.accent + "1f").text_size(13).truncate().cursor_pointer()
-        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx)))));
+        .child(this.rows[i].text.replace(/\s+/g, " ").slice(0, 300)).on_click((_e, cx) => this.goToRow(i, cx))))));
   }
 
   goToRow(i, cx) {
@@ -2879,7 +2884,7 @@ export default class Chat extends View {
       .child(empty
         ? div().flex_1().flex().items_center().justify_center().text_color(t.dim).child(empty)
         : v_flex().id("rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
+          .on_scroll_wheel((e, cx) => { this.log("wheel", e.delta.y); this.wheeled = e.delta.y < 0 ? "down" : true; this.scroll.glide?.(0); if (e.delta.y) { this.heads(e.delta.y > 0); cx.notify(this.over); cx.notify(this.bar); } if (e.delta.y > 0) { this.stick = false; this.cap = null; } })
           .on_mouse_up("left", (_e, cx) => { this.copyEdit(cx); this.refocus(); })
           .when(Boolean(this.restore), (el) => el.opacity(0))
           // Opened at a remembered place, the rows sit at the foot of the height they had: whatever lands or grows
@@ -2892,8 +2897,8 @@ export default class Chat extends View {
               .when(busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(900))).child("Working…"))))
           // Always the second child: a place counts children.
           .when(Boolean(anchor), (el) => el.child(div().absolute().top(anchor.y).left(0).w(1).h(anchor.h))))
-      .child(this.over)
-      .child(this.bar)
+      .child(this.over, { keep: true })
+      .child(this.bar, { keep: true })
       .when(Boolean(this.find), (el) => el.child(this.findBar(t)))
       .when(Boolean(this.ask), (el) => el.child(this.askCard(t)))
       // Hidden while Claude waits on a dialog, but for its "Type something": typed text would go nowhere. It keeps its text for after.

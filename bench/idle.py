@@ -163,7 +163,7 @@ def sample(pid, frames, secs):
         by[name][0] += (ran - was[1]) / took * 100
         by[name][1] += (cs - was[2]) / took
     return {"cpu": sum(v[0] for v in by.values()), "threads": {k: [round(x, 2) for x in v] for k, v in by.items()},
-            **{to: round(sum(r[k] for r in rows) / max(len(rows), 1), 1) for k, to in (("window", "frames"), ("scripts", "scripts"), ("script_ms", "script_ms"))}}
+            **{to: round(sum(r.get(k, r["window"]) for r in rows) / max(len(rows), 1), 1) for k, to in (("frames", "frames"), ("scripts", "scripts"), ("script_ms", "script_ms"))}}
 
 
 def child(spec):
