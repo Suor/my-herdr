@@ -66,7 +66,8 @@ export default class ChatImage extends View {
     if (!a) return div();
     // Sizes and event positions come in window px; the layout is in script px.
     const z = Number(settings().zoom) || 1;
-    const box = this.size ?? { width: 800, height: 600 };
+    // It takes the whole window: known before it is laid out, or the image would open in another place first.
+    const { width, height } = window.viewport_size(), box = this.size ?? { width: width / z, height: height / z };
     // An image pixel at 100%: one of the screen's own, so it is as sharp as it was made; a drawing has none to keep.
     const px = /\.svg$/.test(a.path) ? 1 : 1 / (z * (window.scale_factor?.() ?? 1));
     const scale = this.scale ?? Math.min(1, (box.width - 48) / (a.w * px), (box.height - 48) / (a.h * px));

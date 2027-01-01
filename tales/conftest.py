@@ -183,9 +183,9 @@ def viewer(harness, tmp_path):
     """The image viewer over a window, showing PIL images; "0.png", "1.png"… in the app's cache."""
     made = []
 
-    def make(*images, size=(700, 500)):
+    def make(*images, size=(700, 500), mod=VIEWER):
         list = [{"path": f"cache/chat/{i}.png", "w": img.width, "h": img.height} for i, img in enumerate(images)]
-        c = Chat(harness, tmp_path / f"v{len(made)}", [], size, {"list": list, "i": 0}, VIEWER, {f"{i}.png": img for i, img in enumerate(images)})
+        c = Chat(harness, tmp_path / f"v{len(made)}", [], size, {"list": list, "i": 0}, mod, {f"{i}.png": img for i, img in enumerate(images)})
         made.append(c)
         return c
     yield make

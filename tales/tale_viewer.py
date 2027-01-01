@@ -1,7 +1,10 @@
 """The image viewer: ../FEATURES.md 42."""
+import shutil
+
+import pytest
 from PIL import Image
 
-from conftest import ink
+from conftest import VIEWER, ink
 
 COPY, SAVE, PATH = 20, 51, 82  # the menu's items, down from where it opened
 
@@ -36,6 +39,18 @@ def test_a_big_image_opens_fit_and_tells_its_scale(viewer):
     c = viewer(Image.new("RGB", (4000, 2000), PINK))
     w, h = size(c)
     assert (w < 1400, h < 1000, abs(w - 2 * h) <= 2, scale_width(c) > 10) == (True, True, True, True)
+
+
+@pytest.mark.parametrize("image", [(300, 200), (4000, 2000)], ids=["small", "big"])
+def test_an_image_opens_where_it_stays(viewer, tmp_path, image):
+    # Each frame tells where it puts the image: the first is gone before a shot.
+    told = shutil.copytree(VIEWER, tmp_path / "told", symlinks=True)
+    drawn = '    return v_flex().id("chat-image")'
+    before, after = (told / "main.js").read_text().split(drawn)
+    (told / "main.js").write_text(before.replace("props, closeOverlay,", "props, run, closeOverlay,") + 'run("drawn", { at: [left, top, w, h].map(Math.round) });\n' + drawn + after)
+    c = viewer(Image.new("RGB", image, PINK), size=(1300, 900), mod=told)
+    places = [args["at"] for name, args in c.ran if name == "drawn"]
+    assert (len(places) > 0, places) == (True, places[-1:] * len(places))
 
 
 def test_1_is_100_percent_and_0_is_as_opened(viewer):
