@@ -756,3 +756,22 @@ def test_a_swipe_sideways_leaves_the_chat_where_it_is(chat):
         c.step("swipe", 300, 300, dx)
         c.wait(300)
         assert c.probe()["scroll"]["y"] == y
+
+
+@pytest.mark.parametrize("turns", [30, 400])
+@pytest.mark.parametrize("typed", ["", "a draft"])
+def test_ctrl_home_goes_to_the_very_top_and_ctrl_end_back(chat, turns, typed):
+    c = chat(session(long(turns), done()))
+    c.wait(500)
+    if typed: c.type(typed)
+    c.keys("ctrl-home")
+    c.wait(800)
+    top = c.probe()
+    c.append(say("more"))
+    c.wait(500)
+    stays = c.probe()
+    c.keys("ctrl-end")
+    c.wait(800)
+    assert [(p["first"], p["scroll"]["y"]) for p in (top, stays)] == [(0, 0)] * 2
+    p = c.probe()
+    assert (at_end(p), p["input"]) == (True, typed)

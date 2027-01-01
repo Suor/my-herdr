@@ -451,7 +451,7 @@ export default class Chat extends View {
       BOUND = true;
       cx.bind_keys(["tab", "enter"].map((k) => ({ keystroke: k, action: `chat_${k}`, context: "Chat > Input" })));
       cx.bind_keys([{ keystroke: "up", action: "chat_up", context: "Unqueue > Input" }]);
-      cx.bind_keys(["pageup", "pagedown", "ctrl-end", "escape", "ctrl-c", "ctrl-f", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["Chat > Input", "Chat"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
+      cx.bind_keys(["pageup", "pagedown", "ctrl-home", "ctrl-end", "escape", "ctrl-c", "ctrl-f", "ctrl-shift-v", "shift-tab", "shift-enter", "alt-enter"].flatMap((k) => ["Chat > Input", "Chat"].map((context) => ({ keystroke: k, action: `chat_${k}`, context }))));
     }
     // Measured rows grow the list after a draw: a cheap look keeps it at the bottom.
     cx.timer.every(150, (cx) => {
@@ -2515,6 +2515,7 @@ export default class Chat extends View {
       .on_drop((e, cx) => this.drop(e.paths, cx))
       .on_action("chat_pageup", (_e, cx) => this.turn(-1, cx))
       .on_action("chat_pagedown", (_e, cx) => this.turn(1, cx))
+      .on_action("chat_ctrl-home", (_e, cx) => { this.readHere = Date.now(); this.goToShare(0, cx); })
       .on_action("chat_ctrl-end", (_e, cx) => this.turn(Infinity, cx))
       .on_action("chat_escape", (_e, cx) => { if (this.find) this.closeFind(cx); else if (this.setting) { this.setting = false; cx.notify(); } else this.interrupt(cx); }).on_action("chat_shift-tab", () => this.key("shift-tab"))
       // The input's own Enter would first break the line at the cursor.
