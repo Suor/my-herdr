@@ -165,7 +165,8 @@ function lastRows(terminal, count) {
 // Returns the draft and, per box row, its screen row and where it starts in the draft.
 function promptBox(terminal, { from, texts } = lastRows(terminal, 100) ?? {}) {
   if (!texts) return null;
-  const rules = texts.flatMap((s, i) => /^─{8,}$/.test(s) ? [i] : []);
+  // A named session has its name in the upper one.
+  const rules = texts.flatMap((s, i) => /^(─{8,}|─+ .+ ─+)$/.test(s) ? [i] : []);
   if (rules.length < 2) return null;
   const [a, b] = rules.slice(-2);
   // Antigravity marks its prompt as it does a message said and a dialog's option: the box is as wide as the screen, with a status line under it.
@@ -191,6 +192,19 @@ function promptBox(terminal, { from, texts } = lastRows(terminal, 100) ?? {}) {
   // Its hint isn't faint, only gray.
   if (agy && /\(shift\+tab to cycle\)$/.test(draft)) draft = "";
   return { draft, lines };
+}
+
+// A draft with the long pastes Claude folds in its prompt put back from the texts `known` here; null when one is not among them.
+function unfold(draft, known) {
+  const left = known.filter((s) => s && !draft.includes(s));
+  let lost = false;
+  const text = draft.replace(/\[Pasted text #\d+(?: \+(\d+) lines)?\]/g, (_, n = 0) => {
+    // A line is folded only when it is very long.
+    const k = left.findIndex((s) => s.split("\n").length - 1 === Number(n) && (n > 0 || s.length > 500));
+    if (k < 0) lost = true;
+    return left.splice(k, 1)[0];
+  });
+  return lost ? null : text;
 }
 
 // The draft offset (UTF-16) at a screen cell, or null outside the box.
@@ -578,7 +592,7 @@ export default class Chat extends View {
   // The old copy loses its session, which stops its reading.
   takeOver(old, cx) {
     old.watch?.cancel();
-    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "out", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating", "note"]) this[k] = old[k];
+    for (const k of ["session", "rows", "pending", "cap", "mine", "toOwn", "stick", "unseen", "view", "attached", "sent", "out", "queued", "drafts", "minH", "first", "pinned", "until", "fresh", "updating", "note", "wrote"]) this[k] = old[k];
     // What the old copy was still loading went with it.
     this.assets = new Map([...old.assets].filter(([, a]) => a !== null));
     // Editors belong to the copy that made them.
@@ -1680,6 +1694,7 @@ export default class Chat extends View {
     // Shown until Claude writes it to the transcript, which can wait for its turn.
     this.letGo(cx);
     this.pending.push(text);
+    this.wrote = text;
     if (this.follows()) { this.mine = this.cap = this.ownAt(cx); this.stick = true; }
     // Followed too, once the reader comes down to it.
     else { this.mine = this.until == null ? this.ownAt(cx) : null; this.unseen = true; this.readAt = Date.now(); }
@@ -1874,16 +1889,22 @@ export default class Chat extends View {
     // Emptied in the terminal: so is the input. Without a screen to read, the input stays as it was.
     if (lent != null && box && !box.draft) { this.input.set_value(""); this.attached = []; cx.notify(); }
     if (!box?.draft) return;
+    // Claude gives back only a message with nothing said to it yet. One typed in the terminal is known by its row, its line breaks marked for markdown there.
+    const last = this.rows.at(-1), back = last?.kind === "user" || this.pending.length > 0;
+    const known = [lent, this.input.value(), ...(back ? [this.wrote, last?.kind === "user" && last.text.replace(/ {2}\n/g, "\n")] : [])], draft = unfold(box.draft, known);
+    // Pasted there by hand, its text is only Claude's: it stays in its prompt.
+    if (draft == null) return;
     run("terminal.select", { terminal, at: "cursor" });
     cx.timer.after(50, (cx) => {
       const cell = terminals().find((t) => t.address === terminal)?.selection?.start;
       run("terminal.clear_selection", { terminal });
       const at = (cell && offsetAt(box, cell)) ?? box.draft.length;
-      if (box.draft !== lent && box.draft !== this.input.value()) {
+      if (draft !== lent && draft !== this.input.value()) {
         // What was typed here meanwhile stays, after the draft.
         const mine = lent == null ? this.input.value() : "";
-        this.input.set_value(mine ? `${box.draft}\n${mine}` : box.draft);
-        this.input.set_selected_range({ start: at, end: at });
+        this.input.set_value(mine ? `${draft}\n${mine}` : draft);
+        const to = unfold(box.draft.slice(0, at), known)?.length ?? draft.length;
+        this.input.set_selected_range({ start: to, end: to });
       }
       const before = [...box.draft.slice(0, at)].length, after = [...box.draft.slice(at)].length;
       // Spare presses do nothing in an empty prompt; a row break guessed wrong is still one character.

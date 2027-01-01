@@ -90,6 +90,96 @@ def test_the_input_keeps_its_text_through_terminal_and_back(chat):
     assert seen == ["half a thought"] * 7
 
 
+RULE = "─" * 60
+LINES = "one\n\ntwo words\nthree"
+
+
+def paste(c, text):
+    for i, line in enumerate(text.split("\n")):
+        if i: c.keys("shift-enter")
+        if line: c.type(line)
+
+
+@pytest.mark.parametrize("top", [RULE, "─" * 40 + " workshop: Конструктор модов ─", "─ a name as wide as the terminal ─"], ids=["plain", "named", "narrow"])
+@pytest.mark.parametrize("text, shown", [("say", "say"), (LINES, "[Pasted text #4 +3 lines]"), ("> said\nso\n\nit is\nright", "[Pasted text #4 +4 lines]")],
+                         ids=["short", "folded", "quote"])
+def test_an_interrupted_message_comes_back_before_what_is_typed(chat, top, text, shown):
+    c = chat(TALK, pane="p1", terminal="t1")
+    c.step("state", "panes", [PANE])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    c.step("screen", "t1", [top, "❯ ", RULE])
+    paste(c, text)
+    c.keys("enter")
+    c.append(user(f'<pasted_content id="cb48">\n{text}\n</pasted_content id="cb48">'))
+    c.wait(500)
+    c.type("more")
+    c.ran.clear()
+    c.keys("escape")
+    c.step("screen", "t1", ["Interrupted", top, f"❯ {shown}", RULE])
+    c.wait(600)
+    keys = [a["keys"] for name, a in c.ran if name == "terminal.send_key"]
+    assert (c.probe()["input"], keys[0], keys.count("backspace") >= len(shown)) == (f"{text}\nmore", "escape", True)
+
+
+@pytest.mark.parametrize("way", ["sent here, another copy", "sent in the terminal"])
+def test_a_folded_message_interrupted_in_the_terminal_is_whole_in_the_chat(chat, way):
+    c = chat(TALK, pane="p1", terminal="t1")
+    c.step("state", "panes", [PANE])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    if way == "sent here, another copy":
+        paste(c, LINES)
+        c.keys("enter")
+    c.append(user(f'<pasted_content id="cb48">\n{LINES}\n</pasted_content id="cb48">'))
+    c.wait(500)
+    c.step("screen", "t1", ["Interrupted", RULE, "❯ [Pasted text #4 +3 lines]", RULE])
+    c.step("copy")
+    c.wait(300)
+    assert c.probe()["input"] == LINES
+
+
+def test_a_long_draft_folded_in_claudes_prompt_is_whole_back_in_the_chat(chat):
+    c = chat(TALK, pane="p1", terminal="t1")
+    c.step("state", "panes", [PANE])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    seen = []
+    paste(c, LINES)
+    for shown in "[Pasted text #1 +3 lines]", "[Pasted text #1 +3 lines] and on":
+        c.step("command", "leave")
+        c.step("state", "panes", [{**PANE, "view": None}])
+        c.step("screen", "t1", [RULE, f"❯ {shown}", RULE])
+        c.wait(300)
+        c.step("state", "panes", [PANE])
+        c.wait(300)
+        seen.append(c.probe()["input"])
+    assert seen == [LINES, f"{LINES} and on"]
+
+
+@pytest.mark.parametrize("sent, draft, shown", [
+    ("", "", "[Pasted text #1 +30 lines]"),
+    (LINES, "", "[Pasted text #1 +3 lines]"),
+    ("yes", "", "[Pasted text #1]"),
+    ("", "hi", "hi[Pasted text #1]"),
+], ids=["unknown", "as many lines as the last message", "a line", "after a draft"])
+def test_a_paste_only_claude_knows_stays_in_its_prompt(chat, sent, draft, shown):
+    c = chat(TALK, pane="p1", terminal="t1")
+    c.step("state", "panes", [PANE])
+    c.step("state", "focused", {"pane": "p1", "tab": "a"})
+    if sent:
+        paste(c, sent)
+        c.keys("enter")
+        c.append(user(sent) + say("an answer"))
+        c.wait(500)
+    if draft: c.type(draft)
+    c.step("command", "leave")
+    c.step("state", "panes", [{**PANE, "view": None}])
+    c.step("screen", "t1", [RULE, f"❯ {shown}", RULE])
+    c.wait(300)
+    c.ran.clear()
+    c.step("state", "panes", [PANE])
+    c.wait(500)
+    assert (c.probe()["input"], [a for name, a in c.ran if name == "terminal.send_key"]) == (draft, [])
+
+
 def test_tab_completes_a_slash_command_as_a_chip(chat):
     c = chat(TALK)
     c.type("/compa")
